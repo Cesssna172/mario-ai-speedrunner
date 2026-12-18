@@ -1,0 +1,8 @@
+torch
+numpy
+opencv-python
+pygame
+PyYAML
+pytest
+matplotlib
+Pillow

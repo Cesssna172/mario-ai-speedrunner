@@ -1,0 +1,361 @@
+"""Evolutionary alternative to the PPO trainer. Each candidate plays once."""
+
+import os
+
+os.environ["OPENBLAS_NUM_THREADS"] = "1"
+os.environ["PYGAME_HIDE_SUPPORT_PROMPT"] = "1"
+import argparse
+import ctypes
+import hashlib
+import json
+import time
+import zipfile
+from pathlib import Path
+
+import cv2
+import numpy as np
+import pygame as pg
+import yaml
+
+from ai.evolution import Controller, breed, population, quality
+from ai.rewards import Tracker
+from dashboard.race import Atlas, Race, Reel, cut
+from emulator.pool import DEFAULT_BIZ, DEFAULT_ROM, ROOT, pool, reset, step, verify
+from resources_win import describe, resources
+
+
+def commit(path, **values):
+    temp = path.with_suffix(".tmp")
+    with temp.open("wb") as file:
+        np.savez_compressed(file, **values)
+    os.replace(temp, path)
+
+
+def digest(a):
+    return hashlib.sha256(a.tobytes()).hexdigest()
+
+
+def wave(ws, genes, start, cfg, gen, atlas, history, display):
+    frames = reset(ws)
+    tracks = [Tracker(f, cfg) for f in frames]
+    nets = [Controller(g) for g in genes[start : start + len(ws)]]
+    reel = Reel()
+    footage = [[] for _ in ws]
+    atlas.observe(frames[0], tracks[0])
+    active = list(range(len(nets)))
+    last = 0
+    size = 0
+    while active:
+        actions = {
+            i: (
+                nets[i].act(frames[i], tracks[i]),
+                min(cfg["repeat"], cfg["max_frames"] - tracks[i].frames),
+            )
+            for i in active
+        }
+        pixels = step(ws, actions)
+        for i in active:
+            t = tracks[i]
+            frames[i] = pixels[i]
+            t.observe(frames[i], actions[i][1], cfg["max_frames"], cfg["stall_frames"], speed=True)
+            atlas.observe(frames[i], t)
+            reel.add(start + i, frames[i], t)
+            if size < 32 * 1024**2:
+                footage[i].append(ws[i].png)
+                size += len(ws[i].png)
+        tick = tracks[active[0]].frames
+        active = [i for i in active if not tracks[i].done]
+        if display and (time.monotonic() - last > 0.08 or not active):
+            ghosts = history.timeline.get(tick, [])
+            samples = [
+                (lev, x, y, history.sprites[s], False) for _, lev, x, y, s in ghosts
+            ]
+            for i in active:
+                t = tracks[i]
+                if t.pos:
+                    x, y = t.pos
+                    samples.append(
+                        (
+                            t.level[0] * 10 + t.level[1],
+                            t.camera + x,
+                            y,
+                            cut(frames[i], x, y),
+                            True,
+                        )
+                    )
+            fastest = max(tracks[:len(nets)], key=lambda t: quality(t.result()))
+            status = (f"Попытки {start + 1}–{start + len(nets)} из {len(genes)}    /    В игре {len(active)}"
+                      f"    /    Повторы {len(ghosts) if display.ghosts else 0}"
+                      f"    /    Лидер партии {fastest.frontier} px за {fastest.frontier_frame} кадр.")
+            candidates = [i for i in active if tracks[i].pos and tracks[i].aligned]
+            view = None
+            if candidates:
+                lead = max(
+                    candidates,
+                    key=lambda i: (
+                        tracks[i].level,
+                        tracks[i].camera + tracks[i].pos[0],
+                    ),
+                )
+                t = tracks[lead]
+                view = (t.level[0] * 10 + t.level[1], t.camera, frames[lead])
+            display.draw(atlas, gen, samples, status, viewport=view)
+            if 140 <= tick < 140 + cfg["repeat"]:
+                pg.image.save(display.canvas, str(ROOT / "logs" / "evolution.png"))
+            last = time.monotonic()
+    results = [t.result() for t in tracks[:len(nets)]]
+    i = max(range(len(results)), key=lambda i: quality(results[i]))
+    return results, reel, footage[i], i
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("--population", type=int, default=20)
+    p.add_argument("--agents", type=int, default=4)
+    p.add_argument("--parents", type=Path, help="Seed a new run from previously evaluated genomes")
+    p.add_argument("--auto-replay", action="store_true")
+    p.add_argument("--generations", type=int, default=10**9)
+    p.add_argument("--hours", type=float, default=8)
+    p.add_argument("--max-frames", type=int, default=102400)
+    p.add_argument("--stall-frames", type=int, default=180)
+    p.add_argument("--repeat", type=int, default=6)
+    p.add_argument("--speed", type=int, default=0)
+    p.add_argument("--seed", type=int, default=7231)
+    p.add_argument("--run", default=None)
+    p.add_argument("--rom", type=Path, default=DEFAULT_ROM)
+    p.add_argument("--bizhawk", type=Path, default=DEFAULT_BIZ)
+    p.add_argument("--port", type=int, default=43871)
+    p.add_argument("--rate", type=float, default=0.06)
+    p.add_argument("--sigma", type=float, default=0.16)
+    p.add_argument("--headless", action="store_true")
+    p.add_argument("--replay", choices=("crowd", "best"))
+    p.add_argument("--playback-speed", type=float, default=2)
+    a = p.parse_args()
+    if not (
+        1 <= a.agents <= 10
+        and a.agents <= a.population <= 1000
+        and a.population >= 4
+        and 1 <= a.repeat <= 12
+        and 0 < a.rate <= 1
+        and a.sigma > 0
+        and min(a.hours, a.max_frames, a.stall_frames, a.generations, a.playback_speed)
+        > 0
+    ):
+        p.error(
+            "Check agents (1..10), population (4..1000), frame limits and mutation settings"
+        )
+    name = a.run or f"evolution-{a.population}"
+    if not name.replace("-", "").replace("_", "").isalnum():
+        p.error("Invalid run name")
+    cv2.setNumThreads(1)
+    folder = ROOT / "checkpoints" / name
+    folder.mkdir(parents=True, exist_ok=True)
+    (ROOT / "logs").mkdir(exist_ok=True)
+    statefile = folder / "population.npz"
+    atlas = Atlas(folder)
+    if a.replay:
+        if not (folder / "completed.json").exists():
+            p.error("No completed generation yet. Wait for the first 20 attempts.")
+        report = json.loads((folder / "completed.json").read_text())
+        display = Race("Повтор")
+        if a.replay == "crowd":
+            history = Reel()
+            for path in report["waves"]:
+                history.load(folder / path)
+            display.playback(
+                atlas, history, report["generation"], report["repeat"], a.playback_speed
+            )
+        else:
+            display.champion(
+                folder / report["film"],
+                report["generation"],
+                report["repeat"],
+                a.playback_speed,
+            )
+        return
+    cfg = yaml.safe_load((ROOT / "config.yaml").read_text())
+    cfg.update(repeat=a.repeat, max_frames=a.max_frames, stall_frames=a.stall_frames)
+    info = verify(a.rom.resolve(), a.bizhawk.resolve())
+    settings = dict(
+        objective="speed-v1",
+        agents=a.agents,
+        population=a.population,
+        repeat=a.repeat,
+        max_frames=a.max_frames,
+        stall_frames=a.stall_frames,
+        rom=info["sha256"],
+        rate=a.rate,
+        sigma=a.sigma,
+        seed=a.seed,
+    )
+    rng = np.random.default_rng(a.seed)
+    if statefile.exists():
+        with np.load(statefile, allow_pickle=False) as data:
+            genes = data["genes"]
+            state = json.loads(str(data["state"]))
+        if settings != state["settings"]:
+            raise ValueError(
+                "This population uses different settings. Use a new --run."
+            )
+        rng.bit_generator.state = state["rng"]
+    else:
+        genes = population(rng, a.population)
+        lineage = None
+        if a.parents:
+            with np.load(a.parents, allow_pickle=False) as previous:
+                old = json.loads(str(previous["state"]))
+                if old["settings"]["rom"] != info["sha256"]:
+                    raise ValueError("Parent ROM does not match")
+                scores = old["results"]
+                if len(scores) < a.population:
+                    raise ValueError("Not enough evaluated parents in the source checkpoint")
+                indices = sorted(range(len(scores)), key=lambda i: quality(scores[i]),
+                                 reverse=True)[:a.population]
+                genes[:] = previous["genes"][indices]
+                lineage = dict(source=str(a.parents), indices=indices, sha256=digest(genes))
+                print("Imported parents", lineage, flush=True)
+        state = dict(
+            lineage=lineage,
+            generation=1,
+            settings=settings,
+            results=[],
+            waves=[],
+            rng=rng.bit_generator.state,
+            record=None,
+        )
+        commit(statefile, genes=genes, state=json.dumps(state))
+    print(
+        name,
+        describe(),
+        "generation",
+        state["generation"],
+        "evaluated",
+        len(state["results"]),
+        flush=True,
+    )
+    if resources()[1] < a.agents * 175 + 175:
+        raise MemoryError(
+            "Insufficient commit. Close unused apps or start another --run with fewer --agents"
+        )
+    deadline = time.monotonic() + 3600 * a.hours
+    display = None
+    with pool(a.agents, a.rom.resolve(), a.bizhawk.resolve(), a.port, a.speed) as ws:
+        if not a.headless:
+            display = Race()
+        for _ in range(a.generations):
+            gen = state["generation"]
+            results = state["results"]
+            history = Reel()
+            for file in state["waves"]:
+                history.load(folder / file)
+            while len(results) < len(genes):
+                if time.monotonic() >= deadline:
+                    return
+                if resources()[1] < 180 or resources()[2] < 300:
+                    raise MemoryError(describe())
+                start = len(results)
+                print("generation", gen, "wave", start + 1, "/", len(genes), flush=True)
+                scores, reel, film, idx = wave(
+                    ws, genes, start, cfg, gen, atlas, history, display
+                )
+                batchfile = f"wave-{gen % 2}-{start}.npz"
+                reel.save(folder / batchfile)
+                history.load(folder / batchfile)
+                atlas.save()
+                if not results or quality(scores[idx]) > max(map(quality, results)):
+                    target = f"leader-{gen % 2}-{(start // a.agents) % 2}.zip"
+                    temp = folder / "leader.tmp"
+                    with zipfile.ZipFile(
+                        temp, "w", compression=zipfile.ZIP_STORED
+                    ) as z:
+                        for k, png in enumerate(film):
+                            z.writestr(f"{k:06}.png", png)
+                    os.replace(temp, folder / target)
+                    state["film"] = target
+                    state["film_frames"] = len(film)
+                results.extend(scores)
+                state["waves"].append(batchfile)
+                commit(statefile, genes=genes, state=json.dumps(state))
+                print(
+                    "saved",
+                    len(results),
+                    "best",
+                    max(results, key=quality),
+                    describe(),
+                    flush=True,
+                )
+                del film
+            winner = max(range(len(genes)), key=lambda i: quality(results[i]))
+            best = results[winner]
+            if not state["record"] or quality(best) > quality(state["record"]):
+                state["record"] = best
+                commit(
+                    folder / f"record-{gen:06}.npz",
+                    genome=genes[winner],
+                    result=json.dumps(best),
+                )
+            next_genes = breed(genes, results, rng, a.rate, a.sigma)
+            if not np.array_equal(next_genes[0], genes[winner]) or np.array_equal(
+                genes, next_genes
+            ):
+                raise RuntimeError("Selection or mutation failed")
+            report = dict(
+                generation=gen,
+                repeat=a.repeat,
+                agents=a.agents,
+                population=len(genes),
+                winner=winner + 1,
+                best=best,
+                mean=float(np.mean([r["reward"] for r in results])),
+                parent_sha256=digest(genes),
+                offspring_sha256=digest(next_genes),
+                waves=state["waves"],
+                film=state["film"],
+                film_frames=state["film_frames"],
+                episodes=results,
+            )
+            tmp = folder / "completed.tmp"
+            tmp.write_text(json.dumps(report, indent=2))
+            os.replace(tmp, folder / "completed.json")
+            with (ROOT / "logs" / (name + ".jsonl")).open("a") as out:
+                out.write(json.dumps(report) + "\n")
+            state.update(
+                generation=gen + 1, results=[], waves=[], rng=rng.bit_generator.state
+            )
+            genes = next_genes
+            commit(statefile, genes=genes, state=json.dumps(state))
+            print("Bred generation", gen + 1, "winner", winner + 1, best, flush=True)
+            if display and a.auto_replay:
+                display.playback(
+                    atlas,
+                    history,
+                    gen,
+                    a.repeat,
+                    a.playback_speed,
+                    ROOT / "logs" / "crowd.png",
+                )
+                display.champion(
+                    folder / report["film"], gen, a.repeat, a.playback_speed
+                )
+
+
+if __name__ == "__main__":
+    if os.name == "nt":
+        ctypes.windll.kernel32.SetThreadExecutionState(0x80000001)
+    try:
+        for retry in range(3):
+            try:
+                main()
+                break
+            except (TimeoutError, ConnectionError) as error:
+                if retry == 2:
+                    raise
+                print("IPC interrupted, restarting the saved wave:", error, flush=True)
+                pg.quit()
+                time.sleep(2)
+    except KeyboardInterrupt:
+        print("Stopped. Resume from the last completed group.")
+    finally:
+        pg.quit()
+        if os.name == "nt":
+            ctypes.windll.kernel32.SetThreadExecutionState(0x80000000)

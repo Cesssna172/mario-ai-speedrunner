@@ -1,0 +1,29 @@
+agents: 10
+port: 43871
+speed: 0
+seed: 1731
+threads: 2
+repeat: 6
+max_frames: 102400
+stage_limits: [3200, 12800, 102400, 102400]
+stall_frames: 420
+rollout_steps: 128
+learning_rate: 0.00025
+gamma: 0.99
+gae_lambda: 0.95
+clip: 0.2
+entropy_coef: 0.025
+batch_size: 48
+epochs: 3
+reward:
+  progress: 0.018
+  area: 0.32
+  time: 0.0009
+  idle: 0.004
+  stuck: 0.9
+  death: 1.6
+  pit: 1.9
+  jump: 0.12
+  enemy: 0.4
+  clear: 45
+  win: 300
