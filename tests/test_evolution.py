@@ -6,6 +6,7 @@ import pytest
 
 from ai.evolution import (
     HIDDEN,
+    INPUTS,
     Controller,
     breed,
     focus_mutations,
@@ -14,6 +15,7 @@ from ai.evolution import (
     redirect,
 )
 from dashboard.race import Reel
+from emulator.pool import ACTIONS
 
 
 def test_pace_uses_first_arrival_and_preserves_progress():
@@ -104,4 +106,51 @@ def test_no_trace_or_conflicting_decisions_preserve_fallback():
     trace[:, -1] = Controller(genes[0]).output[-1].argmax()
     other = (int(trace[-1, -1]) + 1) % Controller(genes[0]).output.shape[1]
     assert redirect(genes[0], trace, 1, other) is None
+    assert np.array_equal(genes, before)
+
+
+def test_pit_children_diverge_before_falling_and_do_not_repeat():
+    rng = np.random.default_rng(42)
+    original = population(rng, 20)
+    x = rng.uniform(-0.4, 0.4, (60, INPUTS + 1)).astype(np.float32)
+    x[:, -1] = 1
+    motion = x[:, -(8 + len(ACTIONS)):-1 - len(ACTIONS)]
+    motion[:, 1] = 191 / 112 - 1
+    motion[:, 6] = 1
+    motion[-6:, 1] = 212 / 112 - 1
+    motion[-3:, 6] = 0
+
+    def run(genome):
+        net = Controller(genome)
+        hidden = np.tanh(x @ net.hidden)
+        actions = (hidden @ net.output[:-1] + net.output[-1]).argmax(1)
+        return hidden, actions
+
+    hidden, actions = run(original[0])
+    trace = np.column_stack((hidden, actions)).astype(np.float32)
+    result = {"reason": "pit", "frontier_frame": 342, "playable_frame": 120}
+    recent = set()
+    for _ in range(2):
+        children = original.copy()
+        plans = focus_mutations(children, trace, result, 6, 4, rng, x, recent)
+        assert len(plans) == 14
+        assert np.array_equal(children[0], original[0])
+        assert np.array_equal(children[15:], original[15:])
+        for plan in plans:
+            _, actual = run(children[plan["slot"]])
+            k = np.flatnonzero(actual != actions)[0]
+            assert 20 <= k < len(x) - 6
+            assert k * 6 == plan["frame"] and actual[k] == plan["action"]
+            assert (k, actual[k]) not in recent
+            recent.add((k, actual[k]))
+
+
+def test_pit_with_no_visible_approach_keeps_normal_children():
+    rng = np.random.default_rng(15)
+    genes = population(rng, 20)
+    before = genes.copy()
+    trace = np.zeros((24, HIDDEN + 1), np.float32)
+    inputs = np.zeros((24, INPUTS + 1), np.float32)
+    result = {"reason": "pit", "frontier_frame": 132}
+    assert not focus_mutations(genes, trace, result, 6, 1, rng, inputs)
     assert np.array_equal(genes, before)

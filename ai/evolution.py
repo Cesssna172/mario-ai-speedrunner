@@ -26,6 +26,7 @@ class Controller:
         self.previous = None
         self.buttons = np.zeros(len(ACTIONS), np.float32)
         self.trace = []
+        self.inputs = []
 
     def act(self, frame, t):
         x, y = t.last
@@ -74,6 +75,7 @@ class Controller:
             np.float32(1),
         ]
         hidden = np.tanh(features @ self.hidden)
+        self.inputs.append(features)
         logits = hidden @ self.output[:-1] + self.output[-1]
         a = int(logits.argmax())
         self.trace.append(np.append(hidden, np.float32(a)))
@@ -160,7 +162,85 @@ def redirect(genome, trace, index, target):
     return None
 
 
-def focus_mutations(children, trace, result, repeat, stagnant, rng):
+def redirect_hidden(genome, inputs, actions, index, target):
+    """Move a decision boundary using the visual features, preserving the prefix."""
+    x = inputs[:index + 1]
+    wanted = actions[:index + 1].astype(int)
+    if wanted[-1] == target:
+        return None
+    wanted[-1] = target
+    child = genome.copy()
+    net = Controller(child)
+    output = net.output
+    rows = np.arange(len(x))
+    # Downweight sensor combinations common to the entire run. This gives
+    # rare views near the obstacle a chance to change the decision.
+    gram = x.T @ x
+    gram.flat[::len(gram) + 1] += 0.1
+    directions = np.linalg.solve(gram, x.T).T.copy()
+    raw = x @ net.hidden
+    for _ in range(120):
+        h = np.tanh(raw)
+        scores = h @ output[:-1] + output[-1]
+        preferred = scores[rows, wanted]
+        scores[rows, wanted] = -np.inf
+        rivals = scores.argmax(axis=1)
+        gap = scores[rows, rivals] - preferred
+        k = gap.argmax()
+        if gap[k] < -0.0005:
+            # Verify with the actual updated weights, not the incremental estimate.
+            logits = np.tanh(x @ net.hidden) @ output[:-1] + output[-1]
+            return child if np.array_equal(logits.argmax(axis=1), wanted) else None
+        grad = (output[:-1, wanted[k]] - output[:-1, rivals[k]]) * (1 - h[k] ** 2)
+        denom = (grad @ grad) * (directions[k] @ x[k]) + 0.001
+        change = grad * min(0.35, (gap[k] + 0.01) / denom)
+        net.hidden += np.outer(directions[k], change)
+        raw += np.outer(x @ directions[k], change)
+    return None
+
+
+def approach_choices(trace, inputs, result, repeat, stagnant, rng):
+    """Explore alternative decisions before losing control, never after a fall."""
+    n = len(trace)
+    end = n
+    if result["reason"] == "pit":
+        # y/112 - 1 and visibility are the motion features from Controller.act.
+        motion = inputs[:, -(8 + len(ACTIONS)):-1 - len(ACTIONS)]
+        safe = np.flatnonzero((motion[:, 1] <= 193 / 112 - 1) & (motion[:, 6] > 0))
+        if not len(safe):
+            return
+        end = int(safe[-1]) + 1
+    elif result["reason"] == "death":
+        end = max(1, n - max(1, 12 // repeat))
+    else:
+        anchor = max(result["frontier_frame"], result.get("playable_frame") or 0)
+        end = min(n, anchor // repeat + max(2, 60 // repeat))
+    start = min(end - 1, (result.get("playable_frame") or 0) // repeat)
+    if result["reason"] == "pit":
+        # Vary when the learned policy changes its jump button. All subsequent
+        # decisions are produced by the mutated network on fresh images.
+        for offset in (12, 18, 6, 24, 30, 36):
+            idx = end - 1 - max(1, round(offset / repeat))
+            if idx < start:
+                continue
+            keys = set(ACTIONS[int(trace[idx, -1])].split()) - {"none"}
+            keys.symmetric_difference_update({"A"})
+            for action, name in enumerate(ACTIONS):
+                if set(name.split()) - {"none"} == keys:
+                    yield idx, action
+                    break
+    span = max(6, (96 + min(stagnant, 24) * 12) // repeat)
+    for j in range(60):
+        width = (max(4, 48 // repeat), span, 2 * span)[j % 3]
+        idx = int(rng.integers(max(start, end - width), end))
+        if j % 3 == 2:
+            target = int(rng.integers(len(ACTIONS)))
+        else:
+            target = int(trace[int(rng.integers(max(0, idx - 60), end)), -1])
+        yield idx, target
+
+
+def focus_mutations(children, trace, result, repeat, stagnant, rng, inputs=None, recent=()):
     """Use the elite's actual hidden activations, never replay inputs in-game."""
     if trace is None or len(trace) < 3:
         return []
@@ -174,7 +254,22 @@ def focus_mutations(children, trace, result, repeat, stagnant, rng):
     end = min(len(trace), anchor + max(1, 24 // repeat))
     window = min(end, max(3, (96 + min(stagnant, 24) * 12) // repeat))
     focused = []
-    tried = set()
+    tried = set(recent)
+    if inputs is not None and len(inputs) == len(trace) and result["reason"] != "win":
+        for index, target in approach_choices(trace, inputs, result, repeat, stagnant, rng):
+            if len(focused) >= count:
+                break
+            if (index, target) in tried or target == trace[index, -1]:
+                continue
+            tried.add((index, target))
+            child = redirect_hidden(base, inputs, trace[:, -1], index, target)
+            if child is None:
+                continue
+            slot = elite + len(focused)
+            children[slot] = child
+            focused.append({"slot": slot, "frame": index * repeat, "action": target})
+        if result["reason"] == "pit":
+            return focused
     for attempt in range(count * 4):
         if len(focused) == count:
             break

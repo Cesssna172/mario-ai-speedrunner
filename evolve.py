@@ -101,7 +101,8 @@ def wave(ws, genes, start, cfg, gen, atlas, history, display):
             last = time.monotonic()
     results = [t.result() for t in tracks[:len(nets)]]
     i = max(range(len(results)), key=lambda i: quality(results[i]))
-    return results, reel, footage[i], i, [np.asarray(net.trace) for net in nets]
+    return (results, reel, footage[i], i, [np.asarray(net.trace) for net in nets],
+            np.asarray(nets[i].inputs))
 
 
 def main():
@@ -149,6 +150,7 @@ def main():
     (ROOT / "logs").mkdir(exist_ok=True)
     statefile = folder / "population.npz"
     leader_trace = None
+    leader_inputs = None
     atlas = Atlas(folder)
     if a.replay:
         if not (folder / "completed.json").exists():
@@ -192,6 +194,8 @@ def main():
             state = json.loads(str(data["state"]))
             if "leader_trace" in data:
                 leader_trace = data["leader_trace"]
+            if "leader_inputs" in data:
+                leader_inputs = data["leader_inputs"]
         if settings != state["settings"]:
             raise ValueError(
                 "This population uses different settings. Use a new --run."
@@ -228,6 +232,7 @@ def main():
         state.update(results=[], waves=[])
         state.pop("elite_actions", None)
         leader_trace = None
+        leader_inputs = None
         for plan in state.get("focused", []):
             plan.pop("actual_frame", None)
             plan.pop("verified", None)
@@ -265,7 +270,7 @@ def main():
                     raise MemoryError(describe())
                 start = len(results)
                 print("generation", gen, "wave", start + 1, "/", len(genes), flush=True)
-                scores, reel, film, idx, traces = wave(
+                scores, reel, film, idx, traces, inputs = wave(
                     ws, genes, start, cfg, gen, atlas, history, display
                 )
                 if start == 0:
@@ -289,6 +294,7 @@ def main():
                 atlas.save()
                 if not results or quality(scores[idx]) > max(map(quality, results)):
                     leader_trace = traces[idx]
+                    leader_inputs = inputs
                     target = f"leader-{gen % 2}-{(start // a.agents) % 2}.zip"
                     temp = folder / "leader.tmp"
                     with zipfile.ZipFile(
@@ -302,6 +308,8 @@ def main():
                 results.extend(scores)
                 state["waves"].append(batchfile)
                 extra = {} if leader_trace is None else {"leader_trace": leader_trace}
+                if leader_inputs is not None:
+                    extra["leader_inputs"] = leader_inputs
                 commit(statefile, genes=genes, state=json.dumps(state), **extra)
                 print(
                     "saved",
@@ -325,9 +333,17 @@ def main():
             else:
                 state["stagnant"] += 1
             next_genes = breed(genes, results, rng, a.rate, a.sigma)
+            # A different winning network can produce a different outcome
+            # for the same decision. Only skip attempts for the same parent.
+            parent_id = digest(genes[winner])
+            recent = state.get("recent_changes", []) if state.get("focus_parent") == parent_id else []
             focused = focus_mutations(
-                next_genes, leader_trace, best, a.repeat, state["stagnant"], rng
+                next_genes, leader_trace, best, a.repeat, state["stagnant"], rng,
+                inputs=leader_inputs, recent=[tuple(pair) for pair in recent],
             )
+            changes = [[p["frame"] // a.repeat, p["action"]] for p in focused]
+            state["focus_parent"] = parent_id
+            state["recent_changes"] = (recent + changes)[-112:]
             if not np.array_equal(next_genes[0], genes[winner]) or np.array_equal(
                 genes, next_genes
             ):
@@ -361,6 +377,7 @@ def main():
                 generation=gen + 1, results=[], waves=[], rng=rng.bit_generator.state
             )
             leader_trace = None
+            leader_inputs = None
             genes = next_genes
             commit(statefile, genes=genes, state=json.dumps(state))
             print("Bred generation", gen + 1, "winner", winner + 1, best, flush=True)
