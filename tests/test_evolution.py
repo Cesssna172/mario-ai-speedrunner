@@ -4,7 +4,15 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from ai.evolution import breed, population, quality
+from ai.evolution import (
+    HIDDEN,
+    Controller,
+    breed,
+    focus_mutations,
+    population,
+    quality,
+    redirect,
+)
 from dashboard.race import Reel
 
 
@@ -54,3 +62,46 @@ def test_recorded_generations_and_reel():
         history.load(folder / "checkpoints/evolution-check" / name)
     assert len({i for i, *rest in history.timeline[6]}) == 20
     assert len(history.sprites) > 1
+
+
+def test_targeted_children_preserve_earlier_decisions_and_rng():
+    rng = np.random.default_rng(92)
+    original = population(rng, 20)
+    hidden = rng.uniform(-1, 1, (80, HIDDEN)).astype(np.float32)
+
+    def decisions(genome):
+        output = Controller(genome).output
+        return (hidden @ output[:-1] + output[-1]).argmax(axis=1)
+
+    actions = decisions(original[0])
+    trace = np.column_stack((hidden, actions)).astype(np.float32)
+    saved = json.loads(json.dumps(rng.bit_generator.state))
+    result = {"frontier_frame": 438, "reason": "death"}
+    children = original.copy()
+    plans = focus_mutations(children, trace, result, 6, 8, rng)
+    assert len(plans) == 14
+    assert np.array_equal(children[0], original[0])
+    assert np.array_equal(children[15:], original[15:])
+    for plan in plans:
+        child = children[plan["slot"]]
+        assert np.array_equal(Controller(child).hidden, Controller(original[0]).hidden)
+        actual = decisions(child)
+        first = np.flatnonzero(actual != actions)[0]
+        assert first * 6 == plan["frame"]
+        assert actual[first] == plan["action"]
+    rng.bit_generator.state = saved
+    resumed = original.copy()
+    assert focus_mutations(resumed, trace, result, 6, 8, rng) == plans
+    assert np.array_equal(resumed, children)
+
+
+def test_no_trace_or_conflicting_decisions_preserve_fallback():
+    rng = np.random.default_rng(23)
+    genes = population(rng, 20)
+    before = genes.copy()
+    assert focus_mutations(genes, None, {}, 6, 0, rng) == []
+    trace = np.zeros((2, HIDDEN + 1), np.float32)
+    trace[:, -1] = Controller(genes[0]).output[-1].argmax()
+    other = (int(trace[-1, -1]) + 1) % Controller(genes[0]).output.shape[1]
+    assert redirect(genes[0], trace, 1, other) is None
+    assert np.array_equal(genes, before)

@@ -25,6 +25,7 @@ class Controller:
         self.output = genome[split:].reshape(HIDDEN + 1, -1)
         self.previous = None
         self.buttons = np.zeros(len(ACTIONS), np.float32)
+        self.trace = []
 
     def act(self, frame, t):
         x, y = t.last
@@ -75,6 +76,7 @@ class Controller:
         hidden = np.tanh(features @ self.hidden)
         logits = hidden @ self.output[:-1] + self.output[-1]
         a = int(logits.argmax())
+        self.trace.append(np.append(hidden, np.float32(a)))
         self.buttons.fill(0)
         self.buttons[a] = 1
         return a
@@ -120,3 +122,76 @@ def breed(genes, results, rng, rate, sigma):
         child[mutated] += rng.normal(0, sigma, mutated.sum())
         new[i] = child
     return new
+
+
+def redirect(genome, trace, index, target):
+    """Project output weights onto decision constraints up to one new decision."""
+    layer = Controller(genome).output
+    h = np.ones((index + 1, HIDDEN + 1), dtype=np.float64)
+    h[:, :-1] = trace[:index + 1, :-1]
+    wanted = trace[:index + 1, -1].astype(int)
+    if wanted[-1] == target:
+        return None
+    wanted[-1] = target
+    weights = layer.astype(np.float64)
+    rows = np.arange(len(h))
+    norms = (h * h).sum(axis=1)
+    # Correct the worst violated inequality, including earlier decisions.
+    # Keep a small margin so the float32 controller also makes the same choices.
+    for _ in range(320):
+        scores = h @ weights
+        preferred = scores[rows, wanted]
+        scores[rows, wanted] = -np.inf
+        rivals = scores.argmax(axis=1)
+        gap = scores[rows, rivals] - preferred
+        k = gap.argmax()
+        if gap[k] < -0.0002:
+            child = genome.copy()
+            updated = Controller(child).output
+            updated[:] = weights
+            logits = trace[:index + 1, :-1] @ updated[:-1] + updated[-1]
+            if np.array_equal(logits.argmax(axis=1), wanted):
+                return child
+            return None
+        delta = h[k] * (0.7 * (gap[k] + 0.001) / norms[k])
+        weights[:, wanted[k]] += delta
+        weights[:, rivals[k]] -= delta
+    return None
+
+
+def focus_mutations(children, trace, result, repeat, stagnant, rng):
+    """Use the elite's actual hidden activations, never replay inputs in-game."""
+    if trace is None or len(trace) < 3:
+        return []
+    elite = max(1, len(children) // 20)
+    count = min(len(children) - elite - 1, int(0.7 * len(children)))
+    base = children[0]
+    layer = Controller(base).output
+    # Look a little past the last gain too. A blocked agent can still recover.
+    anchor = min(len(trace) - 1, result["frontier_frame"] // repeat)
+    end = min(len(trace), anchor + max(1, 24 // repeat))
+    window = min(end, max(3, (96 + min(stagnant, 24) * 12) // repeat))
+    focused = []
+    tried = set()
+    for attempt in range(count * 4):
+        if len(focused) == count:
+            break
+        # Mix nearby changes, longer approaches and earlier speed improvements.
+        span = (max(2, 60 // repeat), window, window, end)[attempt % 4]
+        if result["reason"] == "win":
+            span = end
+        index = int(rng.integers(max(0, end - span), end))
+        old = int(trace[index, -1])
+        logits = trace[index, :-1] @ layer[:-1] + layer[-1]
+        logits[old] = -np.inf
+        target = int(logits.argmax() if rng.random() < 0.55 else rng.integers(len(ACTIONS)))
+        if target == old or (index, target) in tried:
+            continue
+        tried.add((index, target))
+        child = redirect(base, trace, index, target)
+        if child is None:
+            continue
+        slot = elite + len(focused)
+        children[slot] = child
+        focused.append({"slot": slot, "frame": index * repeat, "action": target})
+    return focused

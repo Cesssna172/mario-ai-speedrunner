@@ -17,7 +17,7 @@ import numpy as np
 import pygame as pg
 import yaml
 
-from ai.evolution import Controller, breed, population, quality
+from ai.evolution import Controller, breed, focus_mutations, population, quality
 from ai.rewards import Tracker
 from dashboard.race import Atlas, Race, Reel, cut
 from emulator.pool import DEFAULT_BIZ, DEFAULT_ROM, ROOT, pool, reset, step, verify
@@ -105,7 +105,7 @@ def wave(ws, genes, start, cfg, gen, atlas, history, display):
             last = time.monotonic()
     results = [t.result() for t in tracks[:len(nets)]]
     i = max(range(len(results)), key=lambda i: quality(results[i]))
-    return results, reel, footage[i], i
+    return results, reel, footage[i], i, [np.asarray(net.trace) for net in nets]
 
 
 def main():
@@ -152,6 +152,7 @@ def main():
     folder.mkdir(parents=True, exist_ok=True)
     (ROOT / "logs").mkdir(exist_ok=True)
     statefile = folder / "population.npz"
+    leader_trace = None
     atlas = Atlas(folder)
     if a.replay:
         if not (folder / "completed.json").exists():
@@ -193,6 +194,8 @@ def main():
         with np.load(statefile, allow_pickle=False) as data:
             genes = data["genes"]
             state = json.loads(str(data["state"]))
+            if "leader_trace" in data:
+                leader_trace = data["leader_trace"]
         if settings != state["settings"]:
             raise ValueError(
                 "This population uses different settings. Use a new --run."
@@ -224,6 +227,9 @@ def main():
             record=None,
         )
         commit(statefile, genes=genes, state=json.dumps(state))
+    if "stagnant" not in state:
+        records = [int(f.stem.split("-")[-1]) for f in folder.glob("record-*.npz")]
+        state["stagnant"] = max(0, state["generation"] - 1 - max(records, default=0))
     print(
         name,
         describe(),
@@ -255,14 +261,30 @@ def main():
                     raise MemoryError(describe())
                 start = len(results)
                 print("generation", gen, "wave", start + 1, "/", len(genes), flush=True)
-                scores, reel, film, idx = wave(
+                scores, reel, film, idx, traces = wave(
                     ws, genes, start, cfg, gen, atlas, history, display
                 )
+                if start == 0:
+                    state["elite_actions"] = traces[0][:, -1].astype(int).tolist()
+                for plan in state.get("focused", []):
+                    local = plan["slot"] - start
+                    if 0 <= local < len(scores):
+                        actual = traces[local][:, -1]
+                        original = state["elite_actions"]
+                        n = min(len(actual), len(original))
+                        diff = np.flatnonzero(actual[:n] != original[:n])
+                        first = int(diff[0]) if len(diff) else None
+                        plan["actual_frame"] = first * a.repeat if first is not None else None
+                        plan["verified"] = bool(
+                            plan["actual_frame"] == plan["frame"]
+                            and actual[first] == plan["action"]
+                        )
                 batchfile = f"wave-{gen % 2}-{start}.npz"
                 reel.save(folder / batchfile)
                 history.load(folder / batchfile)
                 atlas.save()
                 if not results or quality(scores[idx]) > max(map(quality, results)):
+                    leader_trace = traces[idx]
                     target = f"leader-{gen % 2}-{(start // a.agents) % 2}.zip"
                     temp = folder / "leader.tmp"
                     with zipfile.ZipFile(
@@ -275,7 +297,8 @@ def main():
                     state["film_frames"] = len(film)
                 results.extend(scores)
                 state["waves"].append(batchfile)
-                commit(statefile, genes=genes, state=json.dumps(state))
+                extra = {} if leader_trace is None else {"leader_trace": leader_trace}
+                commit(statefile, genes=genes, state=json.dumps(state), **extra)
                 print(
                     "saved",
                     len(results),
@@ -289,12 +312,18 @@ def main():
             best = results[winner]
             if not state["record"] or quality(best) > quality(state["record"]):
                 state["record"] = best
+                state["stagnant"] = 0
                 commit(
                     folder / f"record-{gen:06}.npz",
                     genome=genes[winner],
                     result=json.dumps(best),
                 )
+            else:
+                state["stagnant"] += 1
             next_genes = breed(genes, results, rng, a.rate, a.sigma)
+            focused = focus_mutations(
+                next_genes, leader_trace, best, a.repeat, state["stagnant"], rng
+            )
             if not np.array_equal(next_genes[0], genes[winner]) or np.array_equal(
                 genes, next_genes
             ):
@@ -305,6 +334,9 @@ def main():
                 agents=a.agents,
                 population=len(genes),
                 winner=winner + 1,
+                stagnant=state["stagnant"],
+                focused=state.get("focused", []),
+                next_focused=len(focused),
                 best=best,
                 mean=float(np.mean([r["reward"] for r in results])),
                 parent_sha256=digest(genes),
@@ -319,9 +351,12 @@ def main():
             os.replace(tmp, folder / "completed.json")
             with (ROOT / "logs" / (name + ".jsonl")).open("a") as out:
                 out.write(json.dumps(report) + "\n")
+            state.pop("elite_actions", None)
             state.update(
+                focused=focused,
                 generation=gen + 1, results=[], waves=[], rng=rng.bit_generator.state
             )
+            leader_trace = None
             genes = next_genes
             commit(statefile, genes=genes, state=json.dumps(state))
             print("Bred generation", gen + 1, "winner", winner + 1, best, flush=True)
