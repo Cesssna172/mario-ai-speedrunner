@@ -30,6 +30,8 @@ class Tracker:
         self.end_hits = 0
         self.timer = None
         self.transition_until = 0
+        self.entering = False
+        self.playable_frame = None
 
     def observe(self, f, n, limit, stall, speed=False):
         w = self.w
@@ -58,13 +60,33 @@ class Tracker:
             self.clears += 1
             self.clear_frame = self.frames
             self.level = level
-            self.transition_until = self.frames + 210
+            # Some stages start with a life card, an automatic walk into a pipe
+            # and a fade. The player cannot control any of that movement.
+            self.entering = True
+            self.playable_frame = None
+            self.transition_until = self.frames + 900
+            self.air = self.offscreen = False
             self.base = self.frontier
             self.camera = self.stale = self.missing = 0
             self.origin = 48
             self.events.append("level")
             r += w["clear"]
             dx = 0
+        if self.entering:
+            if level == self.level and timer is not None and pos and not dead:
+                # The underground room has its own origin and camera. Do not
+                # make the agent repeat the distance walked in the entry scene.
+                self.entering = False
+                self.playable_frame = self.frames
+                self.transition_until = self.frames
+                self.base = self.frontier
+                self.origin = pos[0]
+                self.camera = self.missing = self.stale = dx = 0
+                self.air = self.offscreen = False
+                self.events.append("playable")
+            elif self.frames > self.transition_until:
+                self.entering = False
+                self.done = "transition_timeout"
         if self.level == (8, 4):
             self.end_hits = self.end_hits + 1 if ending(f) else 0
             if self.end_hits >= 3:
@@ -108,7 +130,7 @@ class Tracker:
                 self.air = False
         else:
             self.missing += n
-            if self.offscreen and self.missing >= 16:
+            if self.offscreen and self.missing >= 16 and not self.entering:
                 self.done = "pit"
         if score is not None:
             # Small score awards without a new coin are a proxy for stomps.
@@ -151,4 +173,5 @@ class Tracker:
             reason=self.done,
             reward=round(self.reward, 5),
             clear_frame=self.clear_frame,
+            playable_frame=self.playable_frame,
         )

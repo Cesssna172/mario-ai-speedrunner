@@ -19,7 +19,7 @@ import yaml
 
 from ai.evolution import Controller, breed, focus_mutations, population, quality
 from ai.rewards import Tracker
-from dashboard.race import Atlas, Race, Reel, cut
+from dashboard.race import Atlas, Race, Reel, cut, scene_id
 from emulator.pool import DEFAULT_BIZ, DEFAULT_ROM, ROOT, pool, reset, step, verify
 from resources_win import describe, resources
 
@@ -70,13 +70,18 @@ def wave(ws, genes, start, cfg, gen, atlas, history, display):
             samples = [
                 (lev, x, y, history.sprites[s], False) for _, lev, x, y, s in ghosts
             ]
+            views = {}
             for i in active:
                 t = tracks[i]
+                scene = scene_id(t)
+                rank = (t.pos is not None, t.distance)
+                if scene not in views or rank > views[scene][0]:
+                    views[scene] = (rank, t.camera, frames[i])
                 if t.pos:
                     x, y = t.pos
                     samples.append(
                         (
-                            t.level[0] * 10 + t.level[1],
+                            scene,
                             t.camera + x,
                             y,
                             cut(frames[i], x, y),
@@ -87,21 +92,12 @@ def wave(ws, genes, start, cfg, gen, atlas, history, display):
             status = (f"Попытки {start + 1}–{start + len(nets)} из {len(genes)}    /    В игре {len(active)}"
                       f"    /    Повторы {len(ghosts) if display.ghosts else 0}"
                       f"    /    Лидер партии {fastest.frontier} px за {fastest.frontier_frame} кадр.")
-            candidates = [i for i in active if tracks[i].pos and tracks[i].aligned]
-            view = None
-            if candidates:
-                lead = max(
-                    candidates,
-                    key=lambda i: (
-                        tracks[i].level,
-                        tracks[i].camera + tracks[i].pos[0],
-                    ),
-                )
-                t = tracks[lead]
-                view = (t.level[0] * 10 + t.level[1], t.camera, frames[lead])
-            display.draw(atlas, gen, samples, status, viewport=view)
+            display.draw(atlas, gen, samples, status,
+                         views={key: (cam, f) for key, (_, cam, f) in views.items()})
             if 140 <= tick < 140 + cfg["repeat"]:
                 pg.image.save(display.canvas, str(ROOT / "logs" / "evolution.png"))
+            if 3120 <= tick < 3120 + cfg["repeat"]:
+                pg.image.save(display.canvas, str(ROOT / "logs" / "next-level.png"))
             last = time.monotonic()
     results = [t.result() for t in tracks[:len(nets)]]
     i = max(range(len(results)), key=lambda i: quality(results[i]))
@@ -227,6 +223,14 @@ def main():
             record=None,
         )
         commit(statefile, genes=genes, state=json.dumps(state))
+    if state["results"] and "playable_frame" not in state["results"][0]:
+        # Re-evaluate the exact same genomes after correcting the pipe timeout.
+        state.update(results=[], waves=[])
+        state.pop("elite_actions", None)
+        leader_trace = None
+        for plan in state.get("focused", []):
+            plan.pop("actual_frame", None)
+            plan.pop("verified", None)
     if "stagnant" not in state:
         records = [int(f.stem.split("-")[-1]) for f in folder.glob("record-*.npz")]
         state["stagnant"] = max(0, state["generation"] - 1 - max(records, default=0))

@@ -96,6 +96,7 @@ def quality(result):
         0,
         world,
         stage,
+        result.get("playable_frame") is not None,
         distance // 256,
         distance + min(48.0, 24 * pace),
         -arrival,
@@ -168,7 +169,8 @@ def focus_mutations(children, trace, result, repeat, stagnant, rng):
     base = children[0]
     layer = Controller(base).output
     # Look a little past the last gain too. A blocked agent can still recover.
-    anchor = min(len(trace) - 1, result["frontier_frame"] // repeat)
+    last_progress = max(result["frontier_frame"], result.get("playable_frame") or 0)
+    anchor = min(len(trace) - 1, last_progress // repeat)
     end = min(len(trace), anchor + max(1, 24 // repeat))
     window = min(end, max(3, (96 + min(stagnant, 24) * 12) // repeat))
     focused = []

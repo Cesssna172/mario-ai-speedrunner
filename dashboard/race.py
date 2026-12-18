@@ -11,6 +11,28 @@ RGBA = np.column_stack([PALETTE[:, ::-1], np.array([0, 255, 255, 255], np.uint8)
 HEIGHT = 192
 
 
+def scene_id(t):
+    """Keep legacy entrance maps separate from the room after an automatic pipe."""
+    level = t.level[0] * 10 + t.level[1]
+    return level + (100 if t.playable_frame is not None else 0)
+
+
+def scene_order(scene):
+    return scene % 100, scene // 100
+
+
+def lanes(samples, views, ghosts, replay, focus):
+    groups = {key: [] for key in views}
+    for sample in samples:
+        if sample[4] or ghosts or replay:
+            groups.setdefault(sample[0], []).append(sample)
+    if focus and groups:
+        key = max(views or groups, key=scene_order)
+        live = [s for s in groups[key] if s[4]]
+        groups = {key: sorted(live or groups[key], key=lambda s: s[1])[-1:]}
+    return [(key, groups[key]) for key in sorted(groups, key=scene_order, reverse=True)]
+
+
 def cut(frame, x, y):
     # Centre the native 20x36 crop even at screen boundaries.
     crop = np.zeros((36, 20), np.uint8)
@@ -43,7 +65,7 @@ class Reel:
             (
                 t.frames,
                 i,
-                t.level[0] * 10 + t.level[1],
+                scene_id(t),
                 t.camera + x,
                 y,
                 self.lookup[key],
@@ -87,7 +109,7 @@ class Atlas:
     def observe(self, frame, t):
         if not t.aligned or not t.pos or t.done:
             return
-        level = t.level[0] * 10 + t.level[1]
+        level = scene_id(t)
         current = self.get(level)
         cam = t.camera
         if cam + 256 <= current.shape[1] or cam > current.shape[1] or cam > 16000:
@@ -166,45 +188,56 @@ class Race:
             self.cache[key] = pic
         return self.cache[key]
 
-    def draw(self, atlas, gen, samples, status, replay=False, viewport=None):
+    def draw_lane(self, atlas, scene, items, view, rect, replay):
+        live = [s for s in items if s[4]]
+        x = max((s[1] for s in live or items), default=0)
+        picture = atlas.get(scene)
+        width = min(picture.shape[1], 256 if self.focus else 560)
+        left = max(0, min(picture.shape[1] - width, x - int(width * 0.72)))
+        piece = picture[:, left:left + width].copy()
+        if view is not None:
+            cam, frame = view
+            if not width or not live:
+                piece = frame[32:].copy()
+                left, width = cam, 256
+            else:
+                a, b = max(cam + 8, left), min(cam + 256, left + width)
+                if b > a:
+                    piece[:, a-left:b-left] = frame[32:, a-cam:b-cam]
+        if width:
+            bg = pg.image.frombuffer(piece.tobytes(), (width, HEIGHT), "BGR").convert()
+            for _, px, y, patch, active in items:
+                if left - 10 <= px < left + width + 10:
+                    bg.blit(self.sprite(patch, 255 if active or replay else 132),
+                            (px - left - 10, y - 50))
+            area = bg.get_rect().fit(rect)
+            self.canvas.blit(pg.transform.scale(bg, area.size), area)
+        level = scene % 100
+        label = f"{level // 10}-{level % 10}"
+        if scene < 100 and level != 11:
+            label += "  ·  Вход"
+        if not replay and view is None:
+            label += "  ·  Повтор"
+        color = "#7de6c8" if view is not None or replay else "#acbcd6"
+        tag = self.note.render(label, True, color)
+        box = tag.get_rect(topleft=(rect.left + 18, rect.top + 6))
+        pg.draw.rect(self.canvas, "#111a28", box.inflate(20, 10), border_radius=5)
+        self.canvas.blit(tag, box)
+
+    def draw(self, atlas, gen, samples, status, replay=False, views=None):
         self.events()
         canvas = self.canvas
         canvas.fill("black")
-        self.center(f"Поколение {gen}", 75, self.font)
-        shown = [s for s in samples if s[4] or self.ghosts or replay]
-        if shown:
-            leader = max(
-                [s for s in shown if s[4]] or shown, key=lambda s: (s[0], s[1])
-            )
-            level, x, _, _, _ = leader
-            if self.focus:
-                shown = [leader]
-            picture = atlas.get(level)
-            width = min(picture.shape[1], 560 if not self.focus else 256)
-            if width:
-                left = max(0, min(picture.shape[1] - width, x - int(width * 0.72)))
-                piece = picture[:, left : left + width].copy()
-                if viewport is not None:
-                    view_level, cam, frame = viewport
-                    a, b = max(cam + 8, left), min(cam + 256, left + width)
-                    if view_level == level and b > a:
-                        piece[:, a - left : b - left] = frame[32:, a - cam : b - cam]
-                bg = pg.image.frombuffer(
-                    cv2.cvtColor(piece, cv2.COLOR_BGR2RGB).tobytes(),
-                    (width, HEIGHT),
-                    "RGB",
-                ).copy()
-                for lev, px, y, patch, live in shown:
-                    if lev == level and left - 10 <= px < left + width + 10:
-                        bg.blit(
-                            self.sprite(patch, 255 if live or replay else 132),
-                            (px - left - 10, y - 50),
-                        )
-                scale = min(1280 / width, 448 / HEIGHT)
-                wide = pg.transform.scale(
-                    bg, (round(width * scale), round(HEIGHT * scale))
-                )
-                canvas.blit(wide, wide.get_rect(center=(640, 362)))
+        views = views or {}
+        groups = lanes(samples, views, self.ghosts, replay, self.focus)
+        multiple = len(groups) > 1
+        self.center(f"Поколение {gen}", 38 if multiple else 75,
+                    self.small if multiple else self.font)
+        height = 526 // max(1, len(groups))
+        for row, (scene, items) in enumerate(groups):
+            rect = (pg.Rect(0, 68 + row * height, 1280, height - 6) if multiple
+                    else pg.Rect(0, 138, 1280, 448))
+            self.draw_lane(atlas, scene, items, views.get(scene), rect, replay)
         self.center(status, 625, self.small)
         if not self.hide:
             self.center(
