@@ -14,7 +14,7 @@ HEIGHT = 192
 def scene_id(t):
     """Keep legacy entrance maps separate from the room after an automatic pipe."""
     level = t.level[0] * 10 + t.level[1]
-    return level + (100 if t.playable_frame is not None else 0)
+    return level + (100 if t.playable_frame is not None else 0) + 200 * getattr(t, "room", 0)
 
 
 def scene_order(scene):

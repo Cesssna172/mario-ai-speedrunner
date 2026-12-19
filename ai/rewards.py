@@ -35,6 +35,8 @@ class Tracker:
         self.route = ["1-1"]
         self.route_frames = [0]
         self.resumed_frame = 0
+        self.room = 0
+        self.underground = False
 
     def observe(self, f, n, limit, stall, speed=False):
         w = self.w
@@ -63,6 +65,8 @@ class Tracker:
             self.clears += 1
             self.clear_frame = self.frames
             self.level = level
+            self.room = 0
+            self.underground = False
             # Only record observed destinations. A warp can skip whole worlds.
             self.route.append("%d-%d" % level)
             self.route_frames.append(None)
@@ -101,6 +105,25 @@ class Tracker:
                 self.clears += 1
                 self.clear_frame = self.frames
                 r += w["win"]
+        # A pipe may return to daylight without changing the level HUD.
+        # Recognize the palette change across the fade, even if the first
+        # surface frames have no avatar. Count only one such exit per stage.
+        if (not self.entering and not self.room and level == self.level
+                and timer is not None and pos and not dead):
+            sky = f[32:96:4, ::4]
+            if self.underground and (sky[:, :, 0] > 245).mean() > 0.55 and (
+                    (sky[:, :, 1] > 130) & (sky[:, :, 1] < 160)
+                    & (sky[:, :, 2] > 130) & (sky[:, :, 2] < 160)
+            ).mean() > 0.55:
+                self.room = 1
+                self.surface_frame = self.frames
+                self.frontier_frame = self.frames
+                self.origin = pos[0] - (self.frontier - self.base)
+                self.camera = self.stale = dx = 0
+                self.air = self.offscreen = False
+                self.events.append("surface")
+            elif (sky.max(axis=2) < 12).mean() > 0.55:
+                self.underground = True
         self.camera += dx
         life_card = (
             timer is None
@@ -182,6 +205,7 @@ class Tracker:
             route_frames=self.route_frames.copy(),
             resumed_frame=self.resumed_frame,
             vision_version=2,
+            room=self.room,
             clears=self.clears,
             score=self.score,
             reason=self.done,

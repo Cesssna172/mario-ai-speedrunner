@@ -98,6 +98,8 @@ def quality(result):
     # A speed advantage can offset up to 48 px, never a full screen of progress.
     # Use first arrival so an early death cannot beat a rival for ending sooner.
     pace = distance / max(1, arrival)
+    # Prefer leaving a room over standing on its pipe, without inflating pixels.
+    distance += 64 * result.get("room", 0)
     return (
         0,
         world,

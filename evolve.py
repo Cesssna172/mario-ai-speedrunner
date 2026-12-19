@@ -29,7 +29,14 @@ def commit(path, **values):
     temp = path.with_suffix(".tmp")
     with temp.open("wb") as file:
         np.savez_compressed(file, **values)
-    os.replace(temp, path)
+    for attempt in range(41):
+        try:
+            os.replace(temp, path)
+            break
+        except PermissionError:
+            if attempt == 40:
+                raise
+            time.sleep(0.25)
 
 
 def digest(a):
@@ -62,7 +69,7 @@ def wave(ws, genes, start, cfg, gen, atlas, history, display, routes=None):
     active = list(range(len(nets)))
     last = 0
     size = 0
-    if routes and gen % 5:
+    if routes and (gen % 5 or start > 0):
         size = routes.resume(ws, nets, tracks, frames, footage, reel, start)
     resumed = tracks[0].resumed_frame
     while active:

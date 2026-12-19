@@ -57,3 +57,42 @@ def test_checkpoint_requires_identical_decisions_not_identical_weights():
     actions[30] = (actions[30] + 1) % net.output.shape[1]
     assert match(net, x, actions) is None
     assert match(net, x, actions[:-1]) is None
+
+
+def test_pipe_exit_preserves_distance_and_resets_stall(monkeypatch):
+    dark = np.zeros((224, 256, 3), np.uint8)
+    sky = np.full_like(dark, [254, 144, 147])
+    monkeypatch.setattr(rewards, "hud", lambda _: ((1, 1), 0, 320, 0))
+    monkeypatch.setattr(rewards, "locate", lambda *_: ((48, 159), False))
+    monkeypatch.setattr(rewards, "scroll", lambda *_: (0, True))
+    t = rewards.Tracker(dark, yaml.safe_load((ROOT / "config.yaml").read_text()))
+    t.camera = 2400
+    t.observe(dark, 6, 1000, 180)
+    blocked = dict(t.result(), distance=2432, level_distance=2432)
+    t.stale = 174
+    t.observe(sky, 6, 1000, 180)
+    assert not t.done and t.stale == 0 and t.camera == 0
+    assert t.frontier == t.distance == 2400 and t.clears == 0
+    assert marker(t, 6) == -1 and quality(t.result()) > quality(blocked)
+    t.observe(sky, 6, 1000, 180)
+    assert marker(t, 6) is None and t.stale == 6
+
+
+def test_population_write_retries_windows_lock(tmp_path, monkeypatch):
+    import evolve
+
+    replace = evolve.os.replace
+    calls = []
+
+    def locked_once(src, dest):
+        calls.append(src)
+        if len(calls) == 1:
+            raise PermissionError()
+        replace(src, dest)
+
+    monkeypatch.setattr(evolve.os, "replace", locked_once)
+    path = tmp_path / "population.npz"
+    evolve.commit(path, genes=np.arange(3))
+    with np.load(path) as restored:
+        assert np.array_equal(restored["genes"], np.arange(3))
+    assert len(calls) == 2
