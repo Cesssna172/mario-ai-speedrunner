@@ -263,7 +263,7 @@ def main():
             record=None,
         )
         commit(statefile, genes=genes, state=json.dumps(state))
-    if state["results"] and state["results"][0].get("vision_version") != 2:
+    if state["results"] and state["results"][0].get("vision_version") != 3:
         # Re-evaluate the same genomes without credit for enemy movement.
         state.update(results=[], waves=[])
         state.pop("elite_actions", None)
@@ -272,7 +272,7 @@ def main():
         for plan in state.get("focused", []):
             plan.pop("actual_frame", None)
             plan.pop("verified", None)
-    if state["record"] and state["record"].get("vision_version") != 2:
+    if state["record"] and state["record"].get("vision_version") != 3:
         state["pre_vision_record"] = state.pop("record")
         state["recent_changes"] = []
         state["record"] = None

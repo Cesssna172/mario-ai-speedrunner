@@ -45,6 +45,13 @@ class Tracker:
         level, score, timer, coins = hud(f)
         pos, dead = locate(f, self.last)
         dx, matched = scroll(self.old, f, 4 * n + 2)
+        # After dropping below the viewport, a distant object cannot be a
+        # recovery. Allow nearby bounces and genuine room transitions.
+        if (self.offscreen and not self.entering and level == self.level and pos
+                and not dead and self.missing + n <= 24
+                and (abs(pos[0] + dx - self.last[0]) > 5 * (self.missing + n) + 8
+                     or self.last[1] - pos[1] > 7 * (self.missing + n) + 8)):
+            pos = None
         self.old = f
         self.aligned = matched
         self.pos = pos
@@ -204,7 +211,7 @@ class Tracker:
             route=self.route.copy(),
             route_frames=self.route_frames.copy(),
             resumed_frame=self.resumed_frame,
-            vision_version=2,
+            vision_version=3,
             room=self.room,
             clears=self.clears,
             score=self.score,

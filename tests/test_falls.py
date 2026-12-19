@@ -46,7 +46,7 @@ def test_long_fall_explores_takeoff_before_descent():
     motion[:, 1] = y / 112 - 1
     motion[1:, 3] = np.diff(y) / 40
     motion[-8:, 6] = 0
-    choices = list(approach_choices(trace, x, {"reason": "pit"}, 6, 5,
+    choices = list(approach_choices(trace, x, {"reason": "pit"}, 6, 0,
                                     np.random.default_rng(42)))
     assert {8, 9, 10}.issubset({i for i, _ in choices[:4]})
     assert all(i <= 22 for i, _ in choices)
@@ -75,3 +75,21 @@ def test_secondary_parent_must_be_on_the_same_route_near_the_gap():
         predicted = (np.tanh(inputs @ child.hidden) @ child.output[:-1] + child.output[-1]).argmax(1)
         first = np.flatnonzero(predicted != actions)[0]
         assert first * 6 == plan["frame"] and predicted[first] == plan["action"]
+
+
+def test_clipped_platform_cannot_replace_falling_avatar():
+    frame = np.zeros((224, 256, 3), dtype=np.uint8)
+    frame[96:103:2, 242:256] = (32, 50, 181)
+    assert locate(frame, (121, 217)) == (None, False)
+
+
+def test_plateau_explores_before_takeoff():
+    trace = np.zeros((40, HIDDEN + 1), np.float32)
+    trace[:, -1] = ACTIONS.index("Right A B")
+    x = np.zeros((40, INPUTS + 1), np.float32)
+    motion = x[:, -(8 + len(ACTIONS)):-1 - len(ACTIONS)]
+    motion[:, 6] = 1
+    motion[21:25, 1] = -0.2
+    plans = list(approach_choices(trace, x, {"reason": "pit"}, 6, 20,
+                                  np.random.default_rng(42)))
+    assert any(i <= 12 and a == ACTIONS.index("Right B") for i, a in plans[:26])

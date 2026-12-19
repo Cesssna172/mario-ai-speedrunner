@@ -233,6 +233,18 @@ def approach_choices(trace, inputs, result, repeat, stagnant, rng):
         )
         recent = [int(i) for i in rises if max(start, end - 180 // repeat) <= i < end
                   and y[i] <= 193]
+        if stagnant >= 3 and recent:
+            # Search timing around actual takeoffs. Broaden to earlier
+            # platforms as the same frontier persists.
+            depth = min(len(recent), 1 + stagnant // 4)
+            radius = min(10, 2 + stagnant // 2)
+            for offset in rng.permutation(np.arange(-radius, 3)):
+                for takeoff in reversed(recent[-depth:]):
+                    idx = int(takeoff + offset)
+                    if start <= idx < end and visible[idx]:
+                        for action in ("Right B", "Right A B", "A", "none"):
+                            if ("A" in action.split()) != ("A" in ACTIONS[int(trace[idx, -1])].split()):
+                                yield idx, ACTIONS.index(action)
         for i in reversed(recent[-2:]):
             for idx, action in ((i, "Right B"), (i - 1, "Right A B"),
                                 (i - 2, "Right B"), (i + 1, "Right A B")):

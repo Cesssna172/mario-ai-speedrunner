@@ -53,6 +53,10 @@ def locate(f, last=(48, 192)):
             continue
         top = y + int(ys.min())
         bottom = y + int(ys.max())
+        # A clipped moving platform can fit the bounding box after dilation.
+        # Its red markings span only seven rows before dilation.
+        if bottom - top < 7 and (x == 0 or x + w == f.shape[1]):
+            continue
         rows = np.count_nonzero(mask[top : bottom + 1, x : x + w], axis=1)
         dead = (
             len(rows) == 14
