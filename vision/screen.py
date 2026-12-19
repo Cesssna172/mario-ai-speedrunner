@@ -60,6 +60,16 @@ def locate(f, last=(48, 192)):
             and not rows[2:8].any()
             and list(rows[-2:]) == [6, 6]
         )
+        # A red Koopa has red and orange pixels like small Mario, but white
+        # shell trim instead of his olive hair and clothes. Check the sprite
+        # itself before comparing positions, even when Mario is off-screen.
+        if not dead:
+            sprite = f[top:bottom + 1, x:x + w]
+            olive = cv2.countNonZero(cv2.inRange(sprite, (0, 107, 105), (3, 113, 111)))
+            if olive < 4 and cv2.countNonZero(cv2.inRange(
+                sprite, (250, 250, 250), (255, 255, 255)
+            )) >= 4:
+                continue
         pos = (mid, (top + bottom) // 2)
         choices.append((abs(mid - last[0]) + abs(pos[1] - last[1]) * 0.35, pos, dead))
     if not choices:

@@ -116,7 +116,9 @@ class Tracker:
         elif pos:
             self.missing = 0
             self.last = pos
-            self.offscreen = pos[1] >= 205
+            # At a six-frame decision interval a fall can skip the last few
+            # visible rows of the screen before the next observation.
+            self.offscreen = pos[1] >= 197
             distance = self.base + self.camera + pos[0] - self.origin
             self.distance = max(0, distance)
             gain = max(0, distance - self.frontier)
@@ -179,6 +181,7 @@ class Tracker:
             route=self.route.copy(),
             route_frames=self.route_frames.copy(),
             resumed_frame=self.resumed_frame,
+            vision_version=2,
             clears=self.clears,
             score=self.score,
             reason=self.done,

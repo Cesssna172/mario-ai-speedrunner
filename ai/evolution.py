@@ -221,6 +221,21 @@ def approach_choices(trace, inputs, result, repeat, stagnant, rng):
         end = min(n, anchor // repeat + max(2, 60 // repeat))
     start = min(end - 1, (result.get("playable_frame") or 0) // repeat)
     if result["reason"] == "pit":
+        # A long jump can already be lost while the sprite is still visible.
+        # Search the run-up and takeoff, including bounces on moving platforms.
+        y = (motion[:, 1] + 1) * 112
+        visible = motion[:, 6] > 0
+        rises = np.flatnonzero(
+            visible[:-1] & visible[1:] & (y[1:] < y[:-1] - 2)
+            & (motion[:-1, 3] >= -0.05)
+        )
+        recent = [int(i) for i in rises if max(start, end - 180 // repeat) <= i < end
+                  and y[i] <= 193]
+        for i in reversed(recent[-2:]):
+            for idx, action in ((i, "Right B"), (i - 1, "Right A B"),
+                                (i - 2, "Right B"), (i + 1, "Right A B")):
+                if start <= idx < end:
+                    yield idx, ACTIONS.index(action)
         # Vary when the learned policy changes its jump button. All subsequent
         # decisions are produced by the mutated network on fresh images.
         for offset in (12, 18, 6, 24, 30, 36):
@@ -242,6 +257,33 @@ def approach_choices(trace, inputs, result, repeat, stagnant, rng):
         else:
             target = int(trace[int(rng.integers(max(0, idx - 60), end)), -1])
         yield idx, target
+
+
+def ledge_children(children, genome, inputs, actions, stopped, best, repeat, rng):
+    """Keep a second family at a nearby foothold when the leader falls."""
+    if (len(children) != 20 or best["reason"] != "pit" or stopped["reason"] != "stuck"
+            or best["route"] != stopped["route"]
+            or not 0 <= best["level_distance"] - stopped["level_distance"] <= 256):
+        return []
+    start = max(0, stopped["frontier_frame"] // repeat - 2)
+    if len(inputs) - start < 4:
+        return []
+    # Spread the mutations over the wait, so a moving platform can return.
+    # A held jump button must be released before a new press is possible.
+    plans = []
+    for window in np.array_split(np.arange(start, len(inputs)), 4):
+        for idx in rng.permutation(window)[:5]:
+            held = "A" in ACTIONS[int(actions[idx])].split()
+            options = ("Right B", "none", "Right") if held else ("Right A B", "Right A", "A")
+            target = ACTIONS.index(options[int(rng.integers(len(options)))])
+            child = redirect_hidden(genome, inputs, actions, idx, target)
+            if child is None:
+                continue
+            slot = 8 + len(plans)
+            children[slot] = child
+            plans.append({"slot": slot, "frame": int(idx) * repeat, "action": target})
+            break
+    return plans
 
 
 def focus_mutations(children, trace, result, repeat, stagnant, rng, inputs=None, recent=()):

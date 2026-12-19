@@ -61,7 +61,7 @@ class Routes:
         self.root.mkdir(exist_ok=True)
         self.index = {}
         self.signature = {
-            "schema": 1, "emulator": hashlib.sha256(Path(exe).read_bytes()).hexdigest(),
+            "schema": 2, "emulator": hashlib.sha256(Path(exe).read_bytes()).hexdigest(),
             **{k: settings[k] for k in ("rom", "repeat", "max_frames", "stall_frames")},
         }
         for path in self.root.glob("*.npz"):
@@ -89,8 +89,13 @@ class Routes:
         if mark is None:
             return
         key = key_for(t.route, mark)
-        if key in self.index and self.index[key]["frame"] <= t.frames:
-            return
+        if key in self.index:
+            fastest = self.index[key]["frame"]
+            # With equal arrival times keep the current elite's controls.
+            # Otherwise a harmless difference on a level card can make the
+            # fastest checkpoint unusable by every descendant indefinitely.
+            if fastest < t.frames or (fastest == t.frames and player != 0):
+                return
         if shutil.disk_usage(self.root).free < 450 * 1024**2:
             return
         # The snapshot belongs to this exact series of destinations, including

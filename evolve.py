@@ -17,7 +17,7 @@ import numpy as np
 import pygame as pg
 import yaml
 
-from ai.evolution import Controller, breed, focus_mutations, population, quality
+from ai.evolution import Controller, breed, focus_mutations, ledge_children, population, quality
 from ai.rewards import Tracker
 from ai.routes import Routes
 from dashboard.race import Atlas, Race, Reel, cut, scene_id
@@ -34,6 +34,22 @@ def commit(path, **values):
 
 def digest(a):
     return hashlib.sha256(a.tobytes()).hexdigest()
+
+
+def ledge_path(folder, route):
+    return folder / ("ledge-" + "_".join(route) + ".npz")
+
+
+def save_ledge(folder, result, net, genome):
+    path = ledge_path(folder, result["route"])
+    if path.exists():
+        with np.load(path, allow_pickle=False) as data:
+            previous = json.loads(str(data["result"]))
+        if quality(previous) > quality(result):
+            return
+    commit(path, genome=genome, inputs=np.asarray(net.inputs),
+           actions=np.asarray(net.trace)[:, -1].astype(np.uint8),
+           result=json.dumps(result))
 
 
 def wave(ws, genes, start, cfg, gen, atlas, history, display, routes=None):
@@ -108,6 +124,10 @@ def wave(ws, genes, start, cfg, gen, atlas, history, display, routes=None):
                 pg.image.save(display.canvas, str(ROOT / "logs" / "next-level.png"))
             last = time.monotonic()
     results = [t.result() for t in tracks[:len(nets)]]
+    for j, score in enumerate(results):
+        pos = tracks[j].pos
+        if score["reason"] == "stuck" and pos and pos[1] <= 193 and not tracks[j].entering:
+            save_ledge(atlas.folder, score, nets[j], genes[start + j])
     i = max(range(len(results)), key=lambda i: quality(results[i]))
     return (results, reel, footage[i], i, [np.asarray(net.trace) for net in nets],
             np.asarray(nets[i].inputs))
@@ -236,8 +256,8 @@ def main():
             record=None,
         )
         commit(statefile, genes=genes, state=json.dumps(state))
-    if state["results"] and "route" not in state["results"][0]:
-        # Re-evaluate the same genomes under the route-aware distance metric.
+    if state["results"] and state["results"][0].get("vision_version") != 2:
+        # Re-evaluate the same genomes without credit for enemy movement.
         state.update(results=[], waves=[])
         state.pop("elite_actions", None)
         leader_trace = None
@@ -245,8 +265,9 @@ def main():
         for plan in state.get("focused", []):
             plan.pop("actual_frame", None)
             plan.pop("verified", None)
-    if state["record"] and "route" not in state["record"]:
-        state["pre_route_record"] = state.pop("record")
+    if state["record"] and state["record"].get("vision_version") != 2:
+        state["pre_vision_record"] = state.pop("record")
+        state["recent_changes"] = []
         state["record"] = None
     if "stagnant" not in state:
         records = [int(f.stem.split("-")[-1]) for f in folder.glob("record-*.npz")]
@@ -288,11 +309,12 @@ def main():
                 )
                 if start == 0:
                     state["elite_actions"] = traces[0][:, -1].astype(int).tolist()
-                for plan in state.get("focused", []):
+                for plan in state.get("focused", []) + state.get("ledge", []):
                     local = plan["slot"] - start
                     if 0 <= local < len(scores):
                         actual = traces[local][:, -1]
-                        original = state["elite_actions"]
+                        original = (state["ledge_actions"] if plan.get("ledge")
+                                    else state["elite_actions"])
                         n = min(len(actual), len(original))
                         diff = np.flatnonzero(actual[:n] != original[:n])
                         first = int(diff[0]) if len(diff) else None
@@ -354,6 +376,21 @@ def main():
                 next_genes, leader_trace, best, a.repeat, state["stagnant"], rng,
                 inputs=leader_inputs, recent=[tuple(pair) for pair in recent],
             )
+            ledge = []
+            path = ledge_path(folder, best["route"])
+            state.pop("ledge_actions", None)
+            if best["reason"] == "pit" and path.exists() and len(genes) == 20:
+                with np.load(path, allow_pickle=False) as data:
+                    ledge = ledge_children(
+                        next_genes, data["genome"], data["inputs"], data["actions"],
+                        json.loads(str(data["result"])), best, a.repeat, rng,
+                    )
+                    if ledge:
+                        state["ledge_actions"] = data["actions"].tolist()
+                for plan in ledge:
+                    plan["ledge"] = True
+                taken = {plan["slot"] for plan in ledge}
+                focused = [plan for plan in focused if plan["slot"] not in taken]
             changes = [[p["frame"] // a.repeat, p["action"]] for p in focused]
             state["focus_parent"] = parent_id
             state["recent_changes"] = (recent + changes)[-112:]
@@ -373,6 +410,8 @@ def main():
                 winner=winner + 1,
                 stagnant=state["stagnant"],
                 focused=state.get("focused", []),
+                ledge=state.get("ledge", []),
+                next_ledge=len(ledge),
                 next_focused=len(focused),
                 alternate=alternate[0] if alternate else None,
                 best=best,
@@ -392,6 +431,7 @@ def main():
             state.pop("elite_actions", None)
             state.update(
                 focused=focused,
+                ledge=ledge,
                 generation=gen + 1, results=[], waves=[], rng=rng.bit_generator.state
             )
             leader_trace = None
