@@ -37,7 +37,7 @@ def cut(frame, x, y):
     # Centre the native 20x36 crop even at screen boundaries.
     crop = np.zeros((36, 20), np.uint8)
     l, r = max(0, x - 10), min(256, x + 10)
-    u, d = max(32, y - 18), min(224, y + 18)
+    u, d = max(0, y - 18), min(224, y + 18)
     region = frame[u:d, l:r]
     for k, color in enumerate(PALETTE[1:], 1):
         mask = cv2.inRange(region, color, color)
@@ -199,11 +199,20 @@ class Race:
                 if b > a:
                     piece[:, a-left:b-left] = frame[32:, a-cam:b-cam]
         if width:
-            bg = pg.image.frombuffer(piece.tobytes(), (width, HEIGHT), "BGR").convert()
+            # The 1-2 ceiling is above the normal panorama crop. Keep its
+            # extra strip stable for the whole underground scene.
+            extra = 32 if scene in (112, 142) else 0
+            if extra:
+                piece = np.pad(piece, ((extra, 0), (0, 0), (0, 0)))
+                if view is not None:
+                    a, b = max(cam, left), min(cam + 256, left + width)
+                    if b > a:
+                        piece[:extra, a-left:b-left] = frame[:extra, a-cam:b-cam]
+            bg = pg.image.frombuffer(piece.tobytes(), (width, HEIGHT + extra), "BGR").convert()
             for _, px, y, patch, active in items:
                 if left - 10 <= px < left + width + 10:
                     bg.blit(self.sprite(patch, 255 if active or replay else 132),
-                            (px - left - 10, y - 50))
+                            (px - left - 10, y - 50 + extra))
             area = bg.get_rect().fit(rect)
             self.canvas.blit(pg.transform.scale(bg, area.size), area)
         level = scene % 100

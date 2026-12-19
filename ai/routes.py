@@ -46,6 +46,8 @@ def match(net, inputs, actions):
 def marker(t, repeat):
     if t.done or t.entering or not t.pos or t.frames % repeat:
         return None
+    if getattr(t, "pipe_frame", None) == t.frames and getattr(t, "pipe_target", None):
+        return -2
     if getattr(t, "surface_frame", None) == t.frames:
         return -1
     if t.playable_frame == t.frames:

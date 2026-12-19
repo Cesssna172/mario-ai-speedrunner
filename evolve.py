@@ -19,6 +19,7 @@ import yaml
 
 from ai.evolution import Controller, breed, focus_mutations, ledge_children, population, quality
 from ai.rewards import Tracker
+from ai.anypercent import Shortcuts, pace_children
 from ai.routes import Routes
 from dashboard.race import Atlas, Race, Reel, cut, scene_id
 from emulator.pool import DEFAULT_BIZ, DEFAULT_ROM, ROOT, pool, reset, step, verify
@@ -59,7 +60,9 @@ def save_ledge(folder, result, net, genome):
            result=json.dumps(result))
 
 
-def wave(ws, genes, start, cfg, gen, atlas, history, display, routes=None):
+def wave(ws, genes, start, cfg, gen, atlas, history, display, routes=None, shortcuts=None,
+         full_run=False):
+    candidates = {}
     frames = reset(ws)
     tracks = [Tracker(f, cfg) for f in frames]
     nets = [Controller(g) for g in genes[start : start + len(ws)]]
@@ -69,7 +72,7 @@ def wave(ws, genes, start, cfg, gen, atlas, history, display, routes=None):
     active = list(range(len(nets)))
     last = 0
     size = 0
-    if routes and (gen % 5 or start > 0):
+    if routes and not full_run and (gen % 5 or start > 0):
         size = routes.resume(ws, nets, tracks, frames, footage, reel, start)
     resumed = tracks[0].resumed_frame
     while active:
@@ -85,6 +88,8 @@ def wave(ws, genes, start, cfg, gen, atlas, history, display, routes=None):
             t = tracks[i]
             frames[i] = pixels[i]
             t.observe(frames[i], actions[i][1], cfg["max_frames"], cfg["stall_frames"], speed=True)
+            if shortcuts:
+                shortcuts.consider(candidates, t, i)
             atlas.observe(frames[i], t)
             reel.add(start + i, frames[i], t)
             if size < 32 * 1024**2:
@@ -120,7 +125,8 @@ def wave(ws, genes, start, cfg, gen, atlas, history, display, routes=None):
             fastest = max(tracks[:len(nets)], key=lambda t: quality(t.result()))
             status = (f"Попытки {start + 1}–{start + len(nets)} из {len(genes)}    /    В игре {len(active)}"
                       f"    /    Повторы {len(ghosts) if display.ghosts else 0}"
-                      f"    /    Лидер партии {fastest.frontier} px за {fastest.frontier_frame} кадр.")
+                      f"    /    Any%  {fastest.level[0]}-{fastest.level[1]}  "
+                      f"{fastest.frames / 60.0988:.1f} с от старта")
             if resumed:
                 status += f"    /    Старт с кадра {resumed}"
             display.draw(atlas, gen, samples, status,
@@ -130,6 +136,8 @@ def wave(ws, genes, start, cfg, gen, atlas, history, display, routes=None):
             if 3120 <= tick < 3120 + cfg["repeat"]:
                 pg.image.save(display.canvas, str(ROOT / "logs" / "next-level.png"))
             last = time.monotonic()
+    if shortcuts:
+        shortcuts.save(candidates, nets, genes[start:start + len(nets)], cfg["repeat"])
     results = [t.result() for t in tracks[:len(nets)]]
     for j, score in enumerate(results):
         pos = tracks[j].pos
@@ -190,7 +198,7 @@ def main():
     atlas = Atlas(folder)
     if a.replay:
         if not (folder / "completed.json").exists():
-            p.error("No completed generation yet. Wait for the first 20 attempts.")
+            p.error("No completed generation yet. Wait for the first generation.")
         report = json.loads((folder / "completed.json").read_text())
         display = Race("Повтор")
         if a.replay == "crowd":
@@ -295,6 +303,7 @@ def main():
     deadline = time.monotonic() + 3600 * a.hours
     display = None
     routes = None if a.no_checkpoints else Routes(folder, settings, a.bizhawk)
+    shortcuts = Shortcuts(folder, commit) if a.population == 30 else None
     with pool(a.agents, a.rom.resolve(), a.bizhawk.resolve(), a.port, a.speed) as ws:
         if not a.headless:
             display = Race()
@@ -311,9 +320,12 @@ def main():
                     raise MemoryError(describe())
                 start = len(results)
                 print("generation", gen, "wave", start + 1, "/", len(genes), flush=True)
+                full_run = start == 0 and state.get("verify_start", False)
                 scores, reel, film, idx, traces, inputs = wave(
-                    ws[:len(genes) - start], genes, start, cfg, gen, atlas, history, display, routes
+                    ws[:len(genes) - start], genes, start, cfg, gen, atlas, history, display,
+                    routes, shortcuts, full_run
                 )
+                state.pop("verify_start", None)
                 if start == 0:
                     state["elite_actions"] = traces[0][:, -1].astype(int).tolist()
                 for plan in state.get("focused", []) + state.get("ledge", []):
@@ -398,6 +410,12 @@ def main():
                     plan["ledge"] = True
                 taken = {plan["slot"] for plan in ledge}
                 focused = [plan for plan in focused if plan["slot"] not in taken]
+            discovery = (shortcuts.children(next_genes, best, a.repeat, rng, state)
+                         if shortcuts else [])
+            reserved = {p["slot"] for p in discovery}
+            focused = [p for p in focused if p["slot"] not in reserved]
+            pace = pace_children(next_genes, leader_inputs, leader_trace, best, a.repeat, rng)
+            focused.extend(dict(plan, pace=True) for plan in pace)
             changes = [[p["frame"] // a.repeat, p["action"]] for p in focused]
             state["focus_parent"] = parent_id
             state["recent_changes"] = (recent + changes)[-112:]
@@ -418,6 +436,9 @@ def main():
                 stagnant=state["stagnant"],
                 focused=state.get("focused", []),
                 ledge=state.get("ledge", []),
+                shortcuts=state.get("shortcuts", []),
+                next_shortcuts=len(discovery),
+                next_pace=len(pace),
                 next_ledge=len(ledge),
                 next_focused=len(focused),
                 alternate=alternate[0] if alternate else None,
@@ -438,6 +459,7 @@ def main():
             state.pop("elite_actions", None)
             state.update(
                 focused=focused,
+                shortcuts=discovery,
                 ledge=ledge,
                 generation=gen + 1, results=[], waves=[], rng=rng.bit_generator.state
             )

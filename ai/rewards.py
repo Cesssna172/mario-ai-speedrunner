@@ -1,6 +1,6 @@
 import numpy as np
 
-from vision.screen import ending, hud, locate, scroll
+from vision.screen import ending, hud, locate, scroll, warp_pipe
 
 
 class Tracker:
@@ -28,6 +28,7 @@ class Tracker:
         self.events = []
         self.clear_frame = None
         self.end_hits = 0
+        self.dialogue_frame = None
         self.timer = None
         self.transition_until = 0
         self.entering = False
@@ -37,6 +38,10 @@ class Tracker:
         self.resumed_frame = 0
         self.room = 0
         self.underground = False
+        self.climb_until = 0
+        self.pipe_target = None
+        self.pipe_error = None
+        self.pipe_frame = None
 
     def observe(self, f, n, limit, stall, speed=False):
         w = self.w
@@ -72,8 +77,12 @@ class Tracker:
             self.clears += 1
             self.clear_frame = self.frames
             self.level = level
+            self.end_hits = 0
+            self.dialogue_frame = None
             self.room = 0
             self.underground = False
+            self.climb_until = 0
+            self.pipe_target = self.pipe_error = self.pipe_frame = None
             # Only record observed destinations. A warp can skip whole worlds.
             self.route.append("%d-%d" % level)
             self.route_frames.append(None)
@@ -105,9 +114,13 @@ class Tracker:
             elif self.frames > self.transition_until:
                 self.entering = False
                 self.done = "transition_timeout"
-        if self.level == (8, 4):
+        if self.level[1] == 4 and not self.entering and level == self.level:
             self.end_hits = self.end_hits + 1 if ending(f) else 0
-            if self.end_hits >= 3:
+            if self.end_hits >= 3 and self.dialogue_frame is None:
+                self.dialogue_frame = self.frames - 2 * n
+                self.events.append("castle_dialogue")
+                self.transition_until = self.frames + 900
+            if self.end_hits >= 3 and self.level == (8, 4):
                 self.done = "win"
                 self.clears += 1
                 self.clear_frame = self.frames
@@ -131,6 +144,21 @@ class Tracker:
                 self.events.append("surface")
             elif (sky.max(axis=2) < 12).mean() > 0.55:
                 self.underground = True
+        if not self.entering and (self.level == (4, 2) or
+                                  (self.level == (1, 2) and not self.room)):
+            target = warp_pipe(f, 4 if self.level == (1, 2) else 8)
+            if target:
+                self.pipe_target = target
+            if self.pipe_target and pos and not dead:
+                # Warp pipes can require moving left. Count only new best
+                # approaches, so oscillating beside the pipe cannot buy time.
+                x, y = self.pipe_target
+                error = abs(pos[0] - x) + abs(pos[1] - y) * 0.5
+                if self.pipe_error is None or error < self.pipe_error:
+                    self.pipe_error = error
+                    self.pipe_frame = self.frames
+                    if error <= 140:
+                        self.climb_until = self.frames + 360
         self.camera += dx
         life_card = (
             timer is None
@@ -192,7 +220,12 @@ class Tracker:
         if self.done in ("death", "pit"):
             r -= w[self.done]
         if not self.done:
-            if self.stale >= stall:
+            # A lift or vine may take the player straight up for longer than
+            # a normal stall. Do not change stale, a learned policy input.
+            if (self.level in ((1, 2), (4, 2)) and pos and pos[1] < 60
+                    and self.stale < stall and not self.entering):
+                self.climb_until = self.frames + 180
+            if self.stale >= stall and self.frames >= self.climb_until:
                 self.done = "stuck"
                 r -= w["stuck"]
             elif self.frames >= limit:
@@ -213,6 +246,9 @@ class Tracker:
             resumed_frame=self.resumed_frame,
             vision_version=3,
             room=self.room,
+            pipe_error=self.pipe_error,
+            pipe_frame=self.pipe_frame,
+            dialogue_frame=self.dialogue_frame,
             clears=self.clears,
             score=self.score,
             reason=self.done,

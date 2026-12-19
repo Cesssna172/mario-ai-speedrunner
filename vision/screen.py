@@ -38,7 +38,10 @@ def red(f):
 
 def locate(f, last=(48, 192)):
     mask = red(f)
-    mask[:32] = 0
+    # On a ceiling route the player can overlap the HUD. A moving
+    # platform is also red, but lacks Mario's olive pixels.
+    if not cv2.countNonZero(cv2.inRange(f[:32], (0, 107, 105), (3, 113, 111))):
+        mask[:32] = 0
     count, labels, stats, centers = cv2.connectedComponentsWithStats(
         cv2.dilate(mask, np.ones((9, 5), np.uint8))
     )
@@ -74,6 +77,8 @@ def locate(f, last=(48, 192)):
                 sprite, (250, 250, 250), (255, 255, 255)
             )) >= 4:
                 continue
+            if top < 32 and (olive < 4 or bottom - top < 7):
+                continue
         pos = (mid, (top + bottom) // 2)
         choices.append((abs(mid - last[0]) + abs(pos[1] - last[1]) * 0.35, pos, dead))
     if not choices:
@@ -93,6 +98,24 @@ def scroll(old, new, limit):
     scores = cv2.matchTemplate(a[:, 8:248], sample, cv2.TM_CCOEFF_NORMED)[0]
     dx = int(scores.argmax())
     return (dx, True) if scores[dx] > 0.76 else (0, False)
+
+
+def warp_pipe(frame, world):
+    """Read the printed destination over a pipe, allowing horizontal scroll."""
+    digit = next(bits for bits, value in DIGITS.items() if value == world)
+    glyph = np.unpackbits(np.frombuffer(digit, np.uint8)).reshape(8, 8)
+    white = cv2.inRange(frame[64:176], (248, 248, 248), (255, 255, 255))
+    if cv2.countNonZero(white) < 10:
+        return None
+    scores = cv2.matchTemplate(white, glyph * 255, cv2.TM_SQDIFF)
+    for row, col in zip(*np.where(scores < 100)):
+        # Digits are printed 24 pixels above the lip, slightly left of centre.
+        x, y = int(col) + 8, int(row) + 88
+        if 14 <= x < 242:
+            lip = frame[y:y+6, x-14:x+14]
+            if ((lip[:, :, 1] > 100) & (lip[:, :, 0] < 20)).mean() > 0.6:
+                return x, y - 9
+    return None
 
 
 def ending(frame):

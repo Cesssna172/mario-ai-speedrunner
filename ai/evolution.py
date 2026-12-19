@@ -95,9 +95,8 @@ def quality(result):
     arrival = result.get("frontier_frame", result["frames"])
     if "level_distance" in result:
         arrival = max(arrival, result.get("playable_frame") or 0)
-    # A speed advantage can offset up to 48 px, never a full screen of progress.
-    # Use first arrival so an early death cannot beat a rival for ending sooner.
-    pace = distance / max(1, arrival)
+    # Within one screen, a second saved from 1-1 is worth about 20 pixels.
+    # Compare first arrival so a quick death never earns a speed advantage.
     # Prefer leaving a room over standing on its pipe, without inflating pixels.
     distance += 64 * result.get("room", 0)
     return (
@@ -106,7 +105,7 @@ def quality(result):
         stage,
         result.get("playable_frame") is not None,
         distance // 256,
-        distance + min(48.0, 24 * pace),
+        3 * distance - arrival,
         -arrival,
         result["reason"] not in ("death", "pit"),
         result["reward"],
