@@ -32,6 +32,9 @@ class Tracker:
         self.transition_until = 0
         self.entering = False
         self.playable_frame = None
+        self.route = ["1-1"]
+        self.route_frames = [0]
+        self.resumed_frame = 0
 
     def observe(self, f, n, limit, stall, speed=False):
         w = self.w
@@ -60,6 +63,9 @@ class Tracker:
             self.clears += 1
             self.clear_frame = self.frames
             self.level = level
+            # Only record observed destinations. A warp can skip whole worlds.
+            self.route.append("%d-%d" % level)
+            self.route_frames.append(None)
             # Some stages start with a life card, an automatic walk into a pipe
             # and a fade. The player cannot control any of that movement.
             self.entering = True
@@ -78,6 +84,7 @@ class Tracker:
                 # make the agent repeat the distance walked in the entry scene.
                 self.entering = False
                 self.playable_frame = self.frames
+                self.route_frames[-1] = self.frames
                 self.transition_until = self.frames
                 self.base = self.frontier
                 self.origin = pos[0]
@@ -168,6 +175,10 @@ class Tracker:
             frontier_frame=self.frontier_frame,
             splits=self.splits,
             level="%d-%d" % self.level,
+            level_distance=max(0, self.frontier - self.base) if not self.entering else 0,
+            route=self.route.copy(),
+            route_frames=self.route_frames.copy(),
+            resumed_frame=self.resumed_frame,
             clears=self.clears,
             score=self.score,
             reason=self.done,

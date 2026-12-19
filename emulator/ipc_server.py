@@ -22,5 +22,5 @@ def receive(sock):
 
 
 def send(sock, command):
-    payload = command.encode("ascii")
+    payload = command.encode("utf-8")
     sock.sendall(str(len(payload)).encode("ascii") + b" " + payload)

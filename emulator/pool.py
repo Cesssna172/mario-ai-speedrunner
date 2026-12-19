@@ -170,6 +170,14 @@ class Worker:
             raise ValueError("Expected 256x224 screenshot")
         return image
 
+    def snapshot(self, path):
+        send(self.sock, "save " + str(path.resolve()))
+        self.read(0)
+
+    def restore(self, path):
+        send(self.sock, "load " + str(path.resolve()))
+        return self.read()
+
     def close(self):
         if self.sock:
             try:

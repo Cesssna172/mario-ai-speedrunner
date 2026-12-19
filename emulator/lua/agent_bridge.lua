@@ -32,6 +32,10 @@ while true do
     if cmd=="reset" then
         memorysavestate.loadcorestate(initial)
         advance("",1)
+    elseif cmd:sub(1,5)=="save " then
+        savestate.save(cmd:sub(6),true)
+    elseif cmd:sub(1,5)=="load " then
+        savestate.load(cmd:sub(6),true)
     else
         local n,buttons=cmd:match("^(%d+) (.+)$")
         if not n then break end

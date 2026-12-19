@@ -19,6 +19,7 @@ import yaml
 
 from ai.evolution import Controller, breed, focus_mutations, population, quality
 from ai.rewards import Tracker
+from ai.routes import Routes
 from dashboard.race import Atlas, Race, Reel, cut, scene_id
 from emulator.pool import DEFAULT_BIZ, DEFAULT_ROM, ROOT, pool, reset, step, verify
 from resources_win import describe, resources
@@ -35,7 +36,7 @@ def digest(a):
     return hashlib.sha256(a.tobytes()).hexdigest()
 
 
-def wave(ws, genes, start, cfg, gen, atlas, history, display):
+def wave(ws, genes, start, cfg, gen, atlas, history, display, routes=None):
     frames = reset(ws)
     tracks = [Tracker(f, cfg) for f in frames]
     nets = [Controller(g) for g in genes[start : start + len(ws)]]
@@ -45,6 +46,9 @@ def wave(ws, genes, start, cfg, gen, atlas, history, display):
     active = list(range(len(nets)))
     last = 0
     size = 0
+    if routes and gen % 5:
+        size = routes.resume(ws, nets, tracks, frames, footage, reel, start)
+    resumed = tracks[0].resumed_frame
     while active:
         actions = {
             i: (
@@ -63,6 +67,8 @@ def wave(ws, genes, start, cfg, gen, atlas, history, display):
             if size < 32 * 1024**2:
                 footage[i].append(ws[i].png)
                 size += len(ws[i].png)
+            if routes:
+                routes.save(ws[i], t, nets[i], genes[start + i], footage[i], reel, start + i)
         tick = tracks[active[0]].frames
         active = [i for i in active if not tracks[i].done]
         if display and (time.monotonic() - last > 0.08 or not active):
@@ -92,6 +98,8 @@ def wave(ws, genes, start, cfg, gen, atlas, history, display):
             status = (f"Попытки {start + 1}–{start + len(nets)} из {len(genes)}    /    В игре {len(active)}"
                       f"    /    Повторы {len(ghosts) if display.ghosts else 0}"
                       f"    /    Лидер партии {fastest.frontier} px за {fastest.frontier_frame} кадр.")
+            if resumed:
+                status += f"    /    Старт с кадра {resumed}"
             display.draw(atlas, gen, samples, status,
                          views={key: (cam, f) for key, (_, cam, f) in views.items()})
             if 140 <= tick < 140 + cfg["repeat"]:
@@ -125,6 +133,7 @@ def main():
     p.add_argument("--rate", type=float, default=0.06)
     p.add_argument("--sigma", type=float, default=0.16)
     p.add_argument("--headless", action="store_true")
+    p.add_argument("--no-checkpoints", action="store_true", help="Run each attempt from 1-1")
     p.add_argument("--replay", choices=("crowd", "best"))
     p.add_argument("--playback-speed", type=float, default=2)
     a = p.parse_args()
@@ -227,8 +236,8 @@ def main():
             record=None,
         )
         commit(statefile, genes=genes, state=json.dumps(state))
-    if state["results"] and "playable_frame" not in state["results"][0]:
-        # Re-evaluate the exact same genomes after correcting the pipe timeout.
+    if state["results"] and "route" not in state["results"][0]:
+        # Re-evaluate the same genomes under the route-aware distance metric.
         state.update(results=[], waves=[])
         state.pop("elite_actions", None)
         leader_trace = None
@@ -236,6 +245,9 @@ def main():
         for plan in state.get("focused", []):
             plan.pop("actual_frame", None)
             plan.pop("verified", None)
+    if state["record"] and "route" not in state["record"]:
+        state["pre_route_record"] = state.pop("record")
+        state["record"] = None
     if "stagnant" not in state:
         records = [int(f.stem.split("-")[-1]) for f in folder.glob("record-*.npz")]
         state["stagnant"] = max(0, state["generation"] - 1 - max(records, default=0))
@@ -254,6 +266,7 @@ def main():
         )
     deadline = time.monotonic() + 3600 * a.hours
     display = None
+    routes = None if a.no_checkpoints else Routes(folder, settings, a.bizhawk)
     with pool(a.agents, a.rom.resolve(), a.bizhawk.resolve(), a.port, a.speed) as ws:
         if not a.headless:
             display = Race()
@@ -271,7 +284,7 @@ def main():
                 start = len(results)
                 print("generation", gen, "wave", start + 1, "/", len(genes), flush=True)
                 scores, reel, film, idx, traces, inputs = wave(
-                    ws, genes, start, cfg, gen, atlas, history, display
+                    ws, genes, start, cfg, gen, atlas, history, display, routes
                 )
                 if start == 0:
                     state["elite_actions"] = traces[0][:, -1].astype(int).tolist()
@@ -344,6 +357,10 @@ def main():
             changes = [[p["frame"] // a.repeat, p["action"]] for p in focused]
             state["focus_parent"] = parent_id
             state["recent_changes"] = (recent + changes)[-112:]
+            alternate = routes.alternate_parent(best["route"], gen) if routes else None
+            if alternate is not None:
+                # The last slot is outside the elite and focused offspring.
+                next_genes[-1] = alternate[1]
             if not np.array_equal(next_genes[0], genes[winner]) or np.array_equal(
                 genes, next_genes
             ):
@@ -357,6 +374,7 @@ def main():
                 stagnant=state["stagnant"],
                 focused=state.get("focused", []),
                 next_focused=len(focused),
+                alternate=alternate[0] if alternate else None,
                 best=best,
                 mean=float(np.mean([r["reward"] for r in results])),
                 parent_sha256=digest(genes),

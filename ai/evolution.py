@@ -89,8 +89,12 @@ def quality(result):
     if result["reason"] == "win":
         return (1, -result["frames"])
     world, stage = map(int, result["level"].split("-"))
-    distance = result["distance"]
+    # Routes can converge on the same level with very different total lengths.
+    # Compare local progress and absolute time from 1-1, including skipped work.
+    distance = result.get("level_distance", result["distance"])
     arrival = result.get("frontier_frame", result["frames"])
+    if "level_distance" in result:
+        arrival = max(arrival, result.get("playable_frame") or 0)
     # A speed advantage can offset up to 48 px, never a full screen of progress.
     # Use first arrival so an early death cannot beat a rival for ending sooner.
     pace = distance / max(1, arrival)

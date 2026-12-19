@@ -57,20 +57,14 @@ class Reel:
             return
         x, y = t.pos
         sprite = cut(frame, x, y)
+        self.add_sprite(t.frames, i, scene_id(t), t.camera + x, y, sprite)
+
+    def add_sprite(self, tick, i, scene, x, y, sprite):
         key = sprite.tobytes()
         if key not in self.lookup:
             self.lookup[key] = len(self.sprites)
             self.sprites.append(sprite)
-        self.rows.append(
-            (
-                t.frames,
-                i,
-                scene_id(t),
-                t.camera + x,
-                y,
-                self.lookup[key],
-            )
-        )
+        self.rows.append((tick, i, scene, x, y, self.lookup[key]))
 
     def save(self, path):
         tmp = path.with_suffix(".tmp")
