@@ -7,6 +7,7 @@ os.environ["PYGAME_HIDE_SUPPORT_PROMPT"] = "1"
 import argparse
 import ctypes
 import hashlib
+from itertools import count
 import json
 import time
 import zipfile
@@ -19,6 +20,7 @@ import yaml
 
 from ai.evolution import Controller, breed, focus_mutations, ledge_children, population, quality
 from ai.rewards import Tracker
+from ai.autosave import Autosave
 from ai.anypercent import Shortcuts, pace_children
 from ai.routes import Routes
 from dashboard.race import Atlas, Race, Reel, cut, scene_id
@@ -61,7 +63,7 @@ def save_ledge(folder, result, net, genome):
 
 
 def wave(ws, genes, start, cfg, gen, atlas, history, display, routes=None, shortcuts=None,
-         full_run=False):
+         full_run=False, autosave=None):
     candidates = {}
     frames = reset(ws)
     tracks = [Tracker(f, cfg) for f in frames]
@@ -72,7 +74,11 @@ def wave(ws, genes, start, cfg, gen, atlas, history, display, routes=None, short
     active = list(range(len(nets)))
     last = 0
     size = 0
-    if routes and not full_run and (gen % 5 or start > 0):
+    key = [str(gen), str(start), digest(genes[start:start + len(ws)])]
+    if autosave and autosave.restore(key, ws, tracks, nets, frames, footage, reel, candidates):
+        active = [i for i in active if not tracks[i].done]
+        size = sum(len(png) for film in footage for png in film)
+    elif routes and not full_run and (gen % 5 or start > 0):
         size = routes.resume(ws, nets, tracks, frames, footage, reel, start)
     resumed = tracks[0].resumed_frame
     while active:
@@ -99,6 +105,8 @@ def wave(ws, genes, start, cfg, gen, atlas, history, display, routes=None, short
                 routes.save(ws[i], t, nets[i], genes[start + i], footage[i], reel, start + i)
         tick = tracks[active[0]].frames
         active = [i for i in active if not tracks[i].done]
+        if autosave and time.monotonic() >= autosave.due:
+            autosave.save(key, ws, tracks, nets, footage, reel, candidates)
         if display and (time.monotonic() - last > 0.08 or not active):
             ghosts = history.timeline.get(tick, [])
             samples = [
@@ -129,8 +137,13 @@ def wave(ws, genes, start, cfg, gen, atlas, history, display, routes=None, short
                       f"{fastest.frames / 60.0988:.1f} с от старта")
             if resumed:
                 status += f"    /    Старт с кадра {resumed}"
-            display.draw(atlas, gen, samples, status,
-                         views={key: (cam, f) for key, (_, cam, f) in views.items()})
+            try:
+                display.draw(atlas, gen, samples, status,
+                             views={scene: (cam, f) for scene, (_, cam, f) in views.items()})
+            except KeyboardInterrupt:
+                if autosave:
+                    autosave.save(key, ws, tracks, nets, footage, reel, candidates)
+                raise
             if 140 <= tick < 140 + cfg["repeat"]:
                 pg.image.save(display.canvas, str(ROOT / "logs" / "evolution.png"))
             if 3120 <= tick < 3120 + cfg["repeat"]:
@@ -154,8 +167,8 @@ def main():
     p.add_argument("--agents", type=int, default=4)
     p.add_argument("--parents", type=Path, help="Seed a new run from previously evaluated genomes")
     p.add_argument("--auto-replay", action="store_true")
-    p.add_argument("--generations", type=int, default=10**9)
-    p.add_argument("--hours", type=float, default=8)
+    p.add_argument("--generations", type=int, default=None)
+    p.add_argument("--hours", type=float, default=None)
     p.add_argument("--max-frames", type=int, default=102400)
     p.add_argument("--stall-frames", type=int, default=180)
     p.add_argument("--repeat", type=int, default=6)
@@ -179,7 +192,9 @@ def main():
         and 1 <= a.repeat <= 12
         and 0 < a.rate <= 1
         and a.sigma > 0
-        and min(a.hours, a.max_frames, a.stall_frames, a.generations, a.playback_speed)
+        and (a.hours is None or a.hours > 0)
+        and (a.generations is None or a.generations > 0)
+        and min(a.max_frames, a.stall_frames, a.playback_speed)
         > 0
     ):
         p.error(
@@ -300,21 +315,22 @@ def main():
         raise MemoryError(
             "Insufficient commit. Close unused apps or start another --run with fewer --agents"
         )
-    deadline = time.monotonic() + 3600 * a.hours
+    deadline = None if a.hours is None else time.monotonic() + 3600 * a.hours
+    autosave = Autosave(folder, commit)
     display = None
     routes = None if a.no_checkpoints else Routes(folder, settings, a.bizhawk)
     shortcuts = Shortcuts(folder, commit) if a.population == 30 else None
     with pool(a.agents, a.rom.resolve(), a.bizhawk.resolve(), a.port, a.speed) as ws:
         if not a.headless:
             display = Race()
-        for _ in range(a.generations):
+        for _ in (count() if a.generations is None else range(a.generations)):
             gen = state["generation"]
             results = state["results"]
             history = Reel()
             for file in state["waves"]:
                 history.load(folder / file)
             while len(results) < len(genes):
-                if time.monotonic() >= deadline:
+                if deadline is not None and time.monotonic() >= deadline:
                     return
                 if resources()[1] < 180 or resources()[2] < 300:
                     raise MemoryError(describe())
@@ -323,7 +339,7 @@ def main():
                 full_run = start == 0 and state.get("verify_start", False)
                 scores, reel, film, idx, traces, inputs = wave(
                     ws[:len(genes) - start], genes, start, cfg, gen, atlas, history, display,
-                    routes, shortcuts, full_run
+                    routes, shortcuts, full_run, autosave
                 )
                 state.pop("verify_start", None)
                 if start == 0:
@@ -497,7 +513,7 @@ if __name__ == "__main__":
                 pg.quit()
                 time.sleep(2)
     except KeyboardInterrupt:
-        print("Stopped. Resume from the last completed group.")
+        print("Stopped. Resume from the latest save.")
     finally:
         pg.quit()
         if os.name == "nt":
