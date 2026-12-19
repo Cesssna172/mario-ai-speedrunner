@@ -53,7 +53,7 @@ def export(folder, out):
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
-    p.add_argument("--folder", type=Path, default=Path("checkpoints/evolution-20"))
+    p.add_argument("--folder", type=Path, default=Path("checkpoints/evolution-30"))
     p.add_argument("--out", type=Path, default=Path("logs/preview.gif"))
     args = p.parse_args()
     export(args.folder, args.out)

@@ -275,7 +275,7 @@ def approach_choices(trace, inputs, result, repeat, stagnant, rng):
 
 def ledge_children(children, genome, inputs, actions, stopped, best, repeat, rng):
     """Keep a second family at a nearby foothold when the leader falls."""
-    if (len(children) != 20 or best["reason"] != "pit" or stopped["reason"] != "stuck"
+    if (len(children) not in (20, 30) or best["reason"] != "pit" or stopped["reason"] != "stuck"
             or best["route"] != stopped["route"]
             or not 0 <= best["level_distance"] - stopped["level_distance"] <= 256):
         return []

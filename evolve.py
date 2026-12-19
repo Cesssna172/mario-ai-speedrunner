@@ -142,7 +142,7 @@ def wave(ws, genes, start, cfg, gen, atlas, history, display, routes=None):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("--population", type=int, default=20)
+    p.add_argument("--population", type=int, default=30)
     p.add_argument("--agents", type=int, default=4)
     p.add_argument("--parents", type=Path, help="Seed a new run from previously evaluated genomes")
     p.add_argument("--auto-replay", action="store_true")
@@ -312,7 +312,7 @@ def main():
                 start = len(results)
                 print("generation", gen, "wave", start + 1, "/", len(genes), flush=True)
                 scores, reel, film, idx, traces, inputs = wave(
-                    ws, genes, start, cfg, gen, atlas, history, display, routes
+                    ws[:len(genes) - start], genes, start, cfg, gen, atlas, history, display, routes
                 )
                 if start == 0:
                     state["elite_actions"] = traces[0][:, -1].astype(int).tolist()
@@ -386,7 +386,7 @@ def main():
             ledge = []
             path = ledge_path(folder, best["route"])
             state.pop("ledge_actions", None)
-            if best["reason"] == "pit" and path.exists() and len(genes) == 20:
+            if best["reason"] == "pit" and path.exists() and len(genes) in (20, 30):
                 with np.load(path, allow_pickle=False) as data:
                     ledge = ledge_children(
                         next_genes, data["genome"], data["inputs"], data["actions"],
