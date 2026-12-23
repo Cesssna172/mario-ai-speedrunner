@@ -32,6 +32,11 @@ while true do
     if cmd=="reset" then
         memorysavestate.loadcorestate(initial)
         advance("",1)
+    elseif cmd:sub(1,7)=="verify " then
+        -- Batched verification of a recorded controller trace, no savestate.
+        for n,buttons in cmd:sub(8):gmatch("(%d+):([^;]+);") do
+            advance(" "..buttons.." ",tonumber(n))
+        end
     elseif cmd:sub(1,5)=="save " then
         savestate.save(cmd:sub(6),true)
     elseif cmd:sub(1,5)=="load " then

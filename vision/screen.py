@@ -113,7 +113,9 @@ def warp_pipe(frame, world):
         x, y = int(col) + 8, int(row) + 88
         if 14 <= x < 242:
             lip = frame[y:y+6, x-14:x+14]
-            if ((lip[:, :, 1] > 100) & (lip[:, :, 0] < 20)).mean() > 0.6:
+            green = (lip[:, :, 1] > 100) & (lip[:, :, 0] < 20)
+            orange = (lip[:, :, 2] > 170) & (lip[:, :, 0] < 40)
+            if green.mean() > 0.6 or (world == 8 and orange.mean() > 0.65):
                 return x, y - 9
     return None
 
